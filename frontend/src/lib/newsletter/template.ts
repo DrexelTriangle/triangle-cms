@@ -91,10 +91,8 @@ export const decodeEntities = (value: string): string => {
 
 const text = (value: string) => escapeHtml(decodeEntities(value).trim())
 
-export function defaultSubject(date: Date): string {
-  const formatted = date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })
-  return `${NEWSLETTER_NAME} — ${formatted}`
-}
+// A new issue's subject line: just the newsletter's name, no date.
+export const DEFAULT_SUBJECT = NEWSLETTER_NAME
 
 // The link rides through the editor as the image's href (trixArticleHtml), so a
 // story's photo opens the story and the comic opens the comic.

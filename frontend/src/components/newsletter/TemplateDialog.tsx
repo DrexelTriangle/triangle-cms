@@ -5,7 +5,7 @@ import { fetchLatestComic, fetchPublishedArticles, toComic, type PickableArticle
 import {
   buildTemplateBody,
   decodeEntities,
-  defaultSubject,
+  DEFAULT_SUBJECT,
   NEWSLETTER_NAME,
   renderNewsletterEmail,
   type TemplateComic,
@@ -22,16 +22,6 @@ type TemplateDialogProps = {
   onCreate: (input: NewsletterInput) => Promise<void>
   onClose: () => void
 }
-
-const todayInput = () => {
-  const now = new Date()
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-}
-
-// A date input's value is a calendar day; read it as local noon so no timezone
-// can roll it onto the neighbouring day.
-const dateFromInput = (value: string) => new Date(`${value}T12:00:00`)
 
 const inputClass =
   "w-full px-3 py-2 rounded-lg border border-border bg-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition"
@@ -146,9 +136,7 @@ function PickList({ kind, items, isLoading, onAdd, onSwap, onChange }: PickListP
 
 export default function TemplateDialog({ previousSponsor, onCreate, onClose }: TemplateDialogProps) {
   const apiFetch = useApiFetch()
-  const [issueDate, setIssueDate] = useState(todayInput)
-  const [subject, setSubject] = useState(() => defaultSubject(new Date()))
-  const [subjectEdited, setSubjectEdited] = useState(false)
+  const [subject, setSubject] = useState(DEFAULT_SUBJECT)
   const [articles, setArticles] = useState<PickableArticle[]>([])
   const [comics, setComics] = useState<PickableArticle[]>([])
   const [question, setQuestion] = useState("")
@@ -185,11 +173,6 @@ export default function TemplateDialog({ previousSponsor, onCreate, onClose }: T
     return () => window.removeEventListener("keydown", onKey)
   }, [onClose, picker])
 
-  const changeDate = (value: string) => {
-    setIssueDate(value)
-    if (!subjectEdited && value) setSubject(defaultSubject(dateFromInput(value)))
-  }
-
   const pick = (article: PickableArticle) => {
     if (!picker) return
     const setList = picker.list === "story" ? setArticles : setComics
@@ -209,7 +192,7 @@ export default function TemplateDialog({ previousSponsor, onCreate, onClose }: T
       comics: comics.map(toComic).filter((comic): comic is TemplateComic => comic !== null),
       question,
     })
-    const fields = { subject: subject.trim() || defaultSubject(dateFromInput(issueDate)), preheader: "", sponsor, body_html }
+    const fields = { subject: subject.trim() || DEFAULT_SUBJECT, preheader: "", sponsor, body_html }
     try {
       await onCreate({ ...fields, email_html: renderNewsletterEmail(fields) })
     } catch (err) {
@@ -246,23 +229,10 @@ export default function TemplateDialog({ previousSponsor, onCreate, onClose }: T
         </div>
 
         <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-6 py-5">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[180px_1fr]">
-            <label className="flex flex-col gap-1.5">
-              <span className={labelTextClass}>Issue date</span>
-              <input className={inputClass} onChange={(e) => changeDate(e.target.value)} type="date" value={issueDate} />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className={labelTextClass}>Subject</span>
-              <input
-                className={inputClass}
-                onChange={(e) => {
-                  setSubject(e.target.value)
-                  setSubjectEdited(true)
-                }}
-                value={subject}
-              />
-            </label>
-          </div>
+          <label className="flex flex-col gap-1.5">
+            <span className={labelTextClass}>Subject</span>
+            <input className={inputClass} onChange={(e) => setSubject(e.target.value)} value={subject} />
+          </label>
 
           <div className="flex flex-col gap-2">
             {loadError ? <p className="text-xs text-destructive">{loadError}</p> : null}
