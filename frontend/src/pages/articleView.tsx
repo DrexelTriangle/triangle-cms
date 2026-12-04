@@ -845,7 +845,9 @@ function ArticleView({ pageTitle = "Articles", fixedType, excludeType }: Article
       </div>
 
       {/* Table */}
-      <div className="rounded-xl border border-border bg-card overflow-hidden">
+      {/* Scroll, not clip: overflow-hidden here silently cut the action
+          buttons off the right edge whenever the row was wider than the card. */}
+      <div className="rounded-xl border border-border bg-card overflow-x-auto">
         {deleteError ? (
           <p className="px-4 py-3 text-sm text-destructive bg-destructive/10 border-b border-destructive/20">
             {deleteError}
@@ -857,10 +859,10 @@ function ArticleView({ pageTitle = "Articles", fixedType, excludeType }: Article
               {/* min-w as well as w: see the thumbnail cell below. */}
               <th className="w-16 min-w-[4rem] px-3 py-3" scope="col" aria-label="Featured image" />
               <th className="text-left px-4 py-3 font-semibold text-muted-foreground" scope="col">Title</th>
-              <th className="text-left px-4 py-3 font-semibold text-muted-foreground" scope="col">Authors</th>
+              <th className="text-left px-4 py-3 font-semibold text-muted-foreground min-w-[11rem]" scope="col">Authors</th>
               <th className="text-left px-4 py-3 font-semibold text-muted-foreground" scope="col">Status</th>
               <th className="text-left px-4 py-3 font-semibold text-muted-foreground" scope="col">Date</th>
-              <th className="text-right px-4 py-3 font-semibold text-muted-foreground" scope="col">Actions</th>
+              <th className="w-px whitespace-nowrap text-right px-4 py-3 font-semibold text-muted-foreground" scope="col">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -913,7 +915,13 @@ function ArticleView({ pageTitle = "Articles", fixedType, excludeType }: Article
                       </div>
                     )}
                   </td>
-                  <td className="px-4 py-3 font-medium text-foreground max-w-xs">
+                  {/* w-full + max-w-0: the title takes whatever width the other
+                      columns leave and truncates inside it. max-w-xs alone did
+                      nothing -- browsers ignore max-width on auto-layout cells --
+                      so a long title set the table's width and pushed the
+                      actions out of the card. min-w keeps it legible when the
+                      window is narrow (the wrapper scrolls past that). */}
+                  <td className="px-4 py-3 font-medium text-foreground w-full max-w-0 min-w-[12rem]">
                     <div className="flex items-center gap-2 min-w-0">
                       {item.slug ? (
                         <Link
@@ -945,7 +953,7 @@ function ArticleView({ pageTitle = "Articles", fixedType, excludeType }: Article
                     </span>
                   </td>
                   <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">{item.date}</td>
-                  <td className="px-4 py-3">
+                  <td className="px-4 py-3 whitespace-nowrap">
                     <div className="flex items-center justify-end gap-1">
                       {activeTab !== "trash" && item.status === "Published" && (
                         <a
