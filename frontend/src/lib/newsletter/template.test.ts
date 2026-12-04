@@ -3,7 +3,7 @@ import {
   articleCardHtml,
   bodyToEmailHtml,
   buildTemplateBody,
-  defaultSubject,
+  DEFAULT_SUBJECT,
   EMAIL_ASSET_BASE,
   EMAIL_TOKENS,
   previewEmailHtml,
@@ -15,9 +15,9 @@ import {
 
 const parse = (html: string) => new DOMParser().parseFromString(html, "text/html")
 
-describe("defaultSubject", () => {
-  it("names the newsletter and the issue date", () => {
-    expect(defaultSubject(new Date(2026, 9, 16, 12))).toBe("To The Point — October 16, 2026")
+describe("DEFAULT_SUBJECT", () => {
+  it("is the newsletter's name with no date", () => {
+    expect(DEFAULT_SUBJECT).toBe("To The Point")
   })
 })
 
