@@ -413,6 +413,62 @@ definitions:
       title:
         type: string
     type: object
+  models.ArticlePreviewRequest:
+    properties:
+      article_id:
+        type: integer
+      authors:
+        items:
+          type: integer
+        type: array
+      breaking_news:
+        type: boolean
+      canonical_url:
+        type: string
+      categories:
+        items:
+          type: string
+        type: array
+      comment_status:
+        type: string
+      content:
+        type: string
+      excerpt:
+        type: string
+      focus_keyword:
+        type: string
+      is_featured:
+        type: boolean
+      meta_description:
+        type: string
+      noindex:
+        type: boolean
+      photo_alt:
+        type: string
+      photo_url:
+        type: string
+      published_date:
+        description: |-
+          PublishedDate is the scheduled publish time, if the editor has set one
+          (RFC 3339). Otherwise the preview shows the stored publish date of an
+          existing article, or now.
+        type: string
+      seo_title:
+        type: string
+      tags:
+        items:
+          type: string
+        type: array
+      title:
+        type: string
+    type: object
+  models.ArticlePreviewResponse:
+    properties:
+      expires_at:
+        type: string
+      token:
+        type: string
+    type: object
   models.ArticleStatus:
     enum:
     - draft
@@ -1957,6 +2013,77 @@ paths:
       summary: Get recent CMS activity
       tags:
       - activity
+  /v1/article-previews:
+    post:
+      consumes:
+      - application/json
+      description: Stores the editor's current (possibly unsaved) article state and
+        returns a token. The public site renders it at /preview/{token}; GET /v1/article-previews/{token}
+        serves it in the GET /v1/articles/{slug} shape. Expires after 24 hours.
+      parameters:
+      - description: Current editor state
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/models.ArticlePreviewRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/models.ArticlePreviewResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Create an article preview
+      tags:
+      - articles
+  /v1/article-previews/{token}:
+    get:
+      description: 'Public: the token is the credential. Answers in the GET /v1/articles/{slug}
+        shape (related is always empty). Never cached. Unknown and expired tokens
+        both answer 404.'
+      parameters:
+      - description: Preview token
+        in: path
+        name: token
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.ArticleDetailResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/models.ErrorResponse'
+      summary: Read an article preview
+      tags:
+      - articles
   /v1/articles:
     get:
       parameters:

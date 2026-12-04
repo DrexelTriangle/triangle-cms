@@ -1,9 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { KeyboardEvent } from "react"
-import { ArrowLeft, Save, Image, Search, X, Copy, Check, RefreshCw, Plus } from "lucide-react"
+import { ArrowLeft, Save, Image, Search, X, Copy, Check, RefreshCw, Plus, Eye } from "lucide-react"
 import { useNavigate, useParams } from "react-router-dom"
 import { useApiFetch } from "../hooks/useApiFetch"
-import { articleUrl } from "../auth/urls"
+import { articleUrl, previewUrl } from "../auth/urls"
 import TrixEditor, { type TrixEditorApi } from "../components/TrixEditor"
 import { findInvalidEmbeds, type QuizCardState } from "../components/trixArticleHtml"
 import MediaPicker from "../components/MediaPicker"
@@ -295,6 +295,7 @@ function EditArticleView() {
   const [quizStates, setQuizStates] = useState<Map<number, QuizCardState>>(() => new Map())
   const [quizWarning, setQuizWarning] = useState<string | null>(null)
   const [hasPendingUploads, setHasPendingUploads] = useState(false)
+  const [isPreviewing, setIsPreviewing] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [isAutoSaving, setIsAutoSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -729,6 +730,79 @@ function EditArticleView() {
     }
   }, [apiFetch, seoTagDraft])
 
+  // The checked sections as the titles the article stores. Shared by save and
+  // preview so a preview is filed exactly where the save would file it.
+  const selectedCategoryTitles = () => {
+    const taxonomyBySlug = new Map(taxonomyItems.map((item) => [item.slug, item]))
+    return selectedCategorySlugs
+      .map((categorySlug) => (
+        taxonomyBySlug.get(categorySlug)?.canonical_title
+        ?? legacyCategoryTitlesBySlug[categorySlug]
+        ?? categorySlug
+      ).trim())
+      .filter((category) => category.length > 0)
+  }
+
+  // Renders the editor's current state -- saved or not -- with the public
+  // site's own article template. The CMS stores a snapshot under a random token
+  // and the site serves it at /preview/<token>; nothing about the article
+  // changes.
+  const previewArticle = async () => {
+    if (editorApiRef.current?.hasPendingUploads()) {
+      setError("Waiting for upload to finish before previewing.")
+      return
+    }
+    // Opened now, inside the click, so popup blockers allow it; pointed at the
+    // preview once the CMS answers.
+    const previewWindow = window.open("", "_blank")
+    setIsPreviewing(true)
+    setError(null)
+    try {
+      const response = await apiFetch("/v1/article-previews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(articleID ? { article_id: Number(articleID) } : {}),
+          title: title.trim(),
+          content: content.trim(),
+          excerpt: excerpt.trim(),
+          ...(publishTiming === "schedule" && publishedAt && localInputToISO(publishedAt)
+            ? { published_date: localInputToISO(publishedAt) }
+            : {}),
+          comment_status: commentStatus.trim() || "open",
+          photo_url: photoURL.trim(),
+          photo_alt: photoAlt.trim(),
+          breaking_news: breakingNews,
+          is_featured: isFeatured,
+          categories: selectedCategoryTitles(),
+          tags: addSEOTags(seoTags, seoTagDraft),
+          authors: selectedAuthorIds,
+          focus_keyword: keyphrase.trim(),
+          meta_description: metaDescription.trim(),
+          seo_title: seoTitle.trim(),
+          canonical_url: canonicalUrl.trim(),
+          noindex: noIndex,
+        }),
+      })
+      if (!response.ok) {
+        throw new Error(await readErrorMessage(response, `Preview failed (${response.status})`))
+      }
+      const { token } = (await response.json()) as { token: string }
+      const url = previewUrl(token)
+      if (previewWindow) {
+        previewWindow.opener = null
+        previewWindow.location.href = url
+      } else {
+        window.open(url, "_blank", "noopener")
+      }
+    } catch (err) {
+      previewWindow?.close()
+      setError(err instanceof Error ? err.message : "Unable to preview article.")
+    } finally {
+      setIsPreviewing(false)
+    }
+  }
+
   const saveArticle = async (nextTiming?: PublishTiming, options: { autosave?: boolean } = {}) => {
     const autosave = options.autosave === true
     const snapshotToSave = currentSnapshotRef.current
@@ -766,14 +840,7 @@ function EditArticleView() {
     // explicit save is allowed to act on the radio selection.
     const effectiveTiming = autosave ? savedTimingRef.current : (nextTiming ?? publishTiming)
     const effectiveStatus: EditableStatus = effectiveTiming === "draft" ? "draft" : "published"
-    const taxonomyBySlug = new Map(taxonomyItems.map((item) => [item.slug, item]))
-    const categories = selectedCategorySlugs
-      .map((categorySlug) => (
-        taxonomyBySlug.get(categorySlug)?.canonical_title
-        ?? legacyCategoryTitlesBySlug[categorySlug]
-        ?? categorySlug
-      ).trim())
-      .filter((category) => category.length > 0)
+    const categories = selectedCategoryTitles()
     const seoTagsToSave = addSEOTags(seoTags, seoTagDraft)
 
     // Rows with neither an author nor a category are filtered out of the listing
@@ -1877,6 +1944,16 @@ function EditArticleView() {
               >
                 <Save className="w-4 h-4" aria-hidden="true" />
                 {isSaving ? publishSavingLabel : publishActionLabel}
+              </button>
+              <button
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-border bg-background text-foreground text-sm font-medium hover:bg-muted transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                disabled={isPreviewing || hasPendingUploads}
+                onClick={() => void previewArticle()}
+                title="Open this article, as it is now, with the public site's article page. Nothing is saved or published."
+                type="button"
+              >
+                <Eye className="w-4 h-4" aria-hidden="true" />
+                {isPreviewing ? "Opening preview..." : "Preview"}
               </button>
               {timingChangePending ? (
                 <p className="text-[11px] text-muted-foreground">

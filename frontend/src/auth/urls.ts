@@ -25,3 +25,9 @@ export function publicSiteUrl() {
 export function articleUrl(slug: string) {
   return `${publicSiteUrl()}/article/${encodeURIComponent(slug)}`
 }
+
+// An editor preview (POST /v1/article-previews), rendered by the public site's
+// own article template. Works until the token expires, published or not.
+export function previewUrl(token: string) {
+  return `${publicSiteUrl()}/preview/${encodeURIComponent(token)}`
+}

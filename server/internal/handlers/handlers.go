@@ -1994,28 +1994,6 @@ func GetArticle(conn *sql.DB) http.HandlerFunc {
 			return
 		}
 		a = articles[0]
-		categories := make([]models.CategorySummary, 0, len(a.Categories))
-		for _, category := range a.Categories {
-			name := strings.TrimSpace(category)
-			if name == "" {
-				continue
-			}
-			categories = append(categories, models.CategorySummary{Name: name, Slug: db.CategoryLinkSlug(name)})
-		}
-
-		seoTags := make([]models.CategorySummary, 0, len(a.Tags))
-		for _, tag := range a.Tags {
-			name := strings.TrimSpace(tag)
-			if name == "" {
-				continue
-			}
-			seoTags = append(seoTags, models.CategorySummary{Name: name, Slug: db.CanonicalizeSlug(name)})
-		}
-
-		authors := make([]models.AuthorSummary, 0, len(a.Authors))
-		for _, author := range a.Authors {
-			authors = append(authors, models.AuthorSummary{ID: author.ID, Name: author.DisplayName, Slug: author.Slug})
-		}
 
 		relatedArticles, err := db.GetRelatedArticlesBySlug(r.Context(), conn, a.Slug, 3)
 		if err != nil {
@@ -2060,38 +2038,71 @@ func GetArticle(conn *sql.DB) http.HandlerFunc {
 			related = append(related, relatedItem)
 		}
 
-		resp := models.ArticleDetailResponse{
-			ID:                    a.ID,
-			Title:                 a.Title,
-			Slug:                  a.Slug,
-			Content:               a.Content,
-			Excerpt:               a.Excerpt,
-			Categories:            categories,
-			CommentStatus:         a.CommentStatus,
-			IsFeatured:            a.IsFeatured,
-			BreakingNews:          a.BreakingNews,
-			Status:                a.Status,
-			FeaturedImage:         a.PhotoURL,
-			FeaturedImageAlt:      a.PhotoAlt,
-			FeaturedImageVariants: imageVariants.ForURL(a.PhotoURL),
-			ContentImageVariants:  imageVariants.ForContent(a.Content),
-			Authors:               authors,
-			SEO: models.SEOResponse{
-				SEOTitle:        a.SEOTitle,
-				MetaDescription: a.MetaDescription,
-				FocusKeyword:    a.FocusKeyword,
-				CanonicalURL:    a.CanonicalURL,
-				NoIndex:         a.NoIndex,
-				Tags:            seoTags,
-			},
-			Related: related,
-		}
-		resp.PublishedDate = a.PublishedAt
-		resp.ModifiedDate = a.ModifiedAt
+		resp := articleDetail(a)
+		resp.Related = related
 
 		setPublicReadCache(w, r)
 		writeJSON(w, http.StatusOK, resp)
 	}
+}
+
+// articleDetail is the public site's view of one article, without the related
+// row. GetArticle and the editor preview (GetArticlePreview) both answer
+// through it, so a preview is the same JSON the live page will be rendered
+// from: anything added here reaches both, and the two cannot drift.
+func articleDetail(a models.Article) models.ArticleDetailResponse {
+	categories := make([]models.CategorySummary, 0, len(a.Categories))
+	for _, category := range a.Categories {
+		name := strings.TrimSpace(category)
+		if name == "" {
+			continue
+		}
+		categories = append(categories, models.CategorySummary{Name: name, Slug: db.CategoryLinkSlug(name)})
+	}
+
+	seoTags := make([]models.CategorySummary, 0, len(a.Tags))
+	for _, tag := range a.Tags {
+		name := strings.TrimSpace(tag)
+		if name == "" {
+			continue
+		}
+		seoTags = append(seoTags, models.CategorySummary{Name: name, Slug: db.CanonicalizeSlug(name)})
+	}
+
+	authors := make([]models.AuthorSummary, 0, len(a.Authors))
+	for _, author := range a.Authors {
+		authors = append(authors, models.AuthorSummary{ID: author.ID, Name: author.DisplayName, Slug: author.Slug})
+	}
+
+	resp := models.ArticleDetailResponse{
+		ID:                    a.ID,
+		Title:                 a.Title,
+		Slug:                  a.Slug,
+		Content:               a.Content,
+		Excerpt:               a.Excerpt,
+		Categories:            categories,
+		CommentStatus:         a.CommentStatus,
+		IsFeatured:            a.IsFeatured,
+		BreakingNews:          a.BreakingNews,
+		Status:                a.Status,
+		FeaturedImage:         a.PhotoURL,
+		FeaturedImageAlt:      a.PhotoAlt,
+		FeaturedImageVariants: imageVariants.ForURL(a.PhotoURL),
+		ContentImageVariants:  imageVariants.ForContent(a.Content),
+		Authors:               authors,
+		SEO: models.SEOResponse{
+			SEOTitle:        a.SEOTitle,
+			MetaDescription: a.MetaDescription,
+			FocusKeyword:    a.FocusKeyword,
+			CanonicalURL:    a.CanonicalURL,
+			NoIndex:         a.NoIndex,
+			Tags:            seoTags,
+		},
+		Related: []models.ArticleListItem{},
+	}
+	resp.PublishedDate = a.PublishedAt
+	resp.ModifiedDate = a.ModifiedAt
+	return resp
 }
 
 // @Summary List approved comments for an article

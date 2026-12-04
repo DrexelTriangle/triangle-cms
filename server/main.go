@@ -204,6 +204,10 @@ func main() {
 	if err := database.EnsureMediaRenditionsTable(context.Background(), db); err != nil {
 		slog.Error("failed to create media renditions table; images are served unresized", "error", err)
 	}
+	// Non-fatal: without it the editor's Preview button fails and nothing else.
+	if err := database.EnsureArticlePreviewsTable(context.Background(), db); err != nil {
+		slog.Error("failed to create article previews table; previews are unavailable", "error", err)
+	}
 
 	// Surface a missing media mount at boot rather than on the first failed
 	// upload. Deliberately not fatal: the rest of the CMS works fine without the
