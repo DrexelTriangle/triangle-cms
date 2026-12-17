@@ -137,15 +137,58 @@ func ArticlesNeedingEmbeddings(ctx context.Context, conn *sql.DB, model string, 
 	return sources, rows.Err()
 }
 
+// staleEmbeddingMaxPages bounds how many windows of touched-but-unchanged rows
+// one StaleEmbeddingArticles call clears before giving up for this pass. Each
+// window it clears leaves the candidate set for good, so this only matters
+// after a burst of no-op saves; the next pass carries on where this one left.
+const staleEmbeddingMaxPages = 8
+
 // StaleEmbeddingArticles returns articles whose text has changed since it was
 // embedded. This is separate from ArticlesNeedingEmbeddings because it has to
 // hash every candidate's current text to compare, so it is the expensive half
 // and runs on a slower cadence.
+//
+// The candidate set is "touched since embedded" (mod_date >= updated_at), but
+// the hash can only be computed in Go, so the window is cut by LIMIT before
+// the hash filter runs. Every save writes mod_date, even one that changes no
+// embedded text, so a candidate whose hash still matches is marked checked by
+// advancing its updated_at (see markEmbeddingChecked). Without that, limit
+// no-op saves would fill the window for ever and a real edit ranked below them
+// would never be re-embedded.
 func StaleEmbeddingArticles(ctx context.Context, conn *sql.DB, limit int) ([]EmbeddingSource, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("limit must be greater than 0")
 	}
 
+	for range staleEmbeddingMaxPages {
+		sources, unchanged, scanned, err := staleEmbeddingWindow(ctx, conn, limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, candidate := range unchanged {
+			if err := markEmbeddingChecked(ctx, conn, candidate); err != nil {
+				return nil, err
+			}
+		}
+		// Stop at the first window with real work, or once the window was not
+		// full (nothing more is waiting behind it).
+		if len(sources) > 0 || scanned < limit {
+			return sources, nil
+		}
+	}
+	return nil, nil
+}
+
+// unchangedEmbeddingCandidate is a stale-window row whose embedded text turned
+// out to be identical to what was embedded. The raw columns are kept so the
+// checked-mark can refuse to apply if the article was edited in between.
+type unchangedEmbeddingCandidate struct {
+	articleID         int64
+	hash              string
+	title, tags, body sql.NullString
+}
+
+func staleEmbeddingWindow(ctx context.Context, conn *sql.DB, limit int) ([]EmbeddingSource, []unchangedEmbeddingCandidate, int, error) {
 	rows, err := conn.QueryContext(ctx, `
 		SELECT a.`+"`id`"+`, a.`+"`title`"+`, a.`+"`tags`"+`, a.`+"`text`"+`, e.source_hash
 		FROM articles AS a
@@ -155,30 +198,59 @@ func StaleEmbeddingArticles(ctx context.Context, conn *sql.DB, limit int) ([]Emb
 		  AND a.`+"`archived_at`"+` IS NULL
 		  AND e.source_hash <> ''
 		  AND a.`+"`mod_date`"+` >= e.updated_at
-		ORDER BY a.`+"`mod_date`"+` DESC
+		ORDER BY a.`+"`mod_date`"+` DESC, a.`+"`id`"+` DESC
 		LIMIT `+strconv.Itoa(limit))
 	if err != nil {
-		return nil, err
+		return nil, nil, 0, err
 	}
 	defer rows.Close()
 
 	var sources []EmbeddingSource
+	var unchanged []unchangedEmbeddingCandidate
+	scanned := 0
 	for rows.Next() {
+		scanned++
 		var id int64
 		var title, tags, body sql.NullString
 		var storedHash string
 		if err := rows.Scan(&id, &title, &tags, &body, &storedHash); err != nil {
-			return nil, err
+			return nil, nil, 0, err
 		}
 		source := BuildEmbeddingSource(id, title.String, tags.String, body.String)
 		// mod_date only says the row was touched; the hash says the embedded text
 		// actually differs. Most saves change neither title, tags, nor body.
 		if source.Hash == storedHash {
+			unchanged = append(unchanged, unchangedEmbeddingCandidate{
+				articleID: id, hash: storedHash, title: title, tags: tags, body: body,
+			})
 			continue
 		}
 		sources = append(sources, source)
 	}
-	return sources, rows.Err()
+	return sources, unchanged, scanned, rows.Err()
+}
+
+// markEmbeddingChecked moves an unchanged candidate out of the stale window by
+// stamping updated_at, the same clock SaveArticleEmbedding uses.
+//
+// The UPDATE only applies if title, tags and text are still exactly what was
+// hashed. An editor's save that lands between the window read and this write
+// changes one of them, so the mark is skipped and the edit stays a candidate.
+// A save after the mark writes mod_date >= updated_at and re-enters the window,
+// as it would after a real re-embed. The joined row lock on articles makes the
+// check and the write atomic against a concurrent save.
+func markEmbeddingChecked(ctx context.Context, conn *sql.DB, c unchangedEmbeddingCandidate) error {
+	_, err := conn.ExecContext(ctx, `
+		UPDATE article_embeddings AS e
+		JOIN articles AS a ON a.id = e.article_id
+		SET e.updated_at = UTC_TIMESTAMP()
+		WHERE e.article_id = ?
+		  AND e.source_hash = ?
+		  AND a.`+"`title`"+` <=> ?
+		  AND a.`+"`tags`"+` <=> ?
+		  AND a.`+"`text`"+` <=> ?
+	`, c.articleID, c.hash, c.title, c.tags, c.body)
+	return err
 }
 
 // SaveArticleEmbedding upserts one vector.
