@@ -145,6 +145,24 @@ func (target articleTarget) articleWhereArchived(archived bool) (string, []any) 
 // reporting a server fault.
 var errArticleSlugLockBusy = errors.New("timed out waiting for the article slug lock")
 
+// errArticleNotFound is how an article write transaction reports that its
+// target row is gone, so the transaction rolls back and the handler answers 404.
+var errArticleNotFound = errors.New("article not found")
+
+// writeArticleWriteError answers for a failed article write transaction and
+// reports whether it wrote anything.
+func writeArticleWriteError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, errArticleNotFound):
+		writeError(w, http.StatusNotFound, "article not found")
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+	return true
+}
+
 func articleCreateDBLockName(candidate string) string {
 	// MySQL caps a lock name at 64 characters and slugs in the corpus run to
 	// 154, so the name is a hash rather than the slug itself. A collision only
@@ -202,16 +220,19 @@ func reserveArticleSlug(ctx context.Context, conn *sql.Conn, requested, title st
 	return "", nil, fmt.Errorf("every slug from %q to %q is already taken", base, fmt.Sprintf("%s-%d", base, 100))
 }
 
-// insertArticleWithUniqueSlug holds a pooled connection for exactly as long as
-// the slug reservation and the insert need it.
+// insertArticleWithUniqueSlug reserves a slug and creates the article in one
+// transaction: the row, then whatever `rest` writes (byline, categories,
+// taxonomy counts). Either all of it commits or none of it does, so a failure
+// part way cannot leave an article with no byline or categories, which the
+// client's retry would then duplicate.
 //
-// The connection is dedicated because GET_LOCK is scoped to one, and it is
-// released here rather than deferred to the end of the request because
-// everything the create does afterwards (authors, categories, taxonomy counts)
-// goes back to the pool. A handler that held this connection across those
-// calls would be waiting on the pool while holding part of it, which deadlocks
-// outright once the pool is the single connection the integration tests use.
-func insertArticleWithUniqueSlug(ctx context.Context, conn *sql.DB, body *models.ArticleInput) (int64, error) {
+// Everything runs on one dedicated connection: GET_LOCK is scoped to a
+// connection, the transaction is begun on that same connection, and the slug
+// lock is released only after the commit, so no other create can see the slug
+// as free before this row is visible. Nothing here goes back to the pool while
+// holding the connection, which would deadlock once the pool is the single
+// connection the integration tests use.
+func insertArticleWithUniqueSlug(ctx context.Context, conn *sql.DB, body *models.ArticleInput, rest func(tx *sql.Tx, articleID int64) error) (int64, error) {
 	lockedConn, err := conn.Conn(ctx)
 	if err != nil {
 		return 0, err
@@ -225,14 +246,24 @@ func insertArticleWithUniqueSlug(ctx context.Context, conn *sql.DB, body *models
 	defer releaseSlug()
 	body.Slug = slug
 
-	result, err := db.Insert(ctx, lockedConn, "articles",
-		[]string{"title", "slug", "description", "text", "excerpt", "categories", "pub_date", "mod_date", "priority", "breaking_news", "comment_status", "photo_url", "tags", "metadata", "focus_keyword", "meta_description", "seo_title", "creation_date", "scheduled_pub_date", "canonical_url", "noindex", "photo_alt"},
-		db.ArticleInputToDBFields(*body)...,
-	)
+	var articleID int64
+	err = db.RunArticleWriteTx(ctx, lockedConn, func(tx *sql.Tx) error {
+		result, err := db.Insert(ctx, tx, "articles",
+			[]string{"title", "slug", "description", "text", "excerpt", "categories", "pub_date", "mod_date", "priority", "breaking_news", "comment_status", "photo_url", "tags", "metadata", "focus_keyword", "meta_description", "seo_title", "creation_date", "scheduled_pub_date", "canonical_url", "noindex", "photo_alt"},
+			db.ArticleInputToDBFields(*body)...,
+		)
+		if err != nil {
+			return err
+		}
+		if articleID, err = result.LastInsertId(); err != nil {
+			return err
+		}
+		return rest(tx, articleID)
+	})
 	if err != nil {
 		return 0, err
 	}
-	return result.LastInsertId()
+	return articleID, nil
 }
 
 // rejectTakenSlug answers 409 when a rename would land on a slug another article
@@ -480,7 +511,12 @@ func taxonomyCountSlugs(categories []string) []string {
 	return uniqueSlugs
 }
 
-func adjustTaxonomyArticleCounts(ctx context.Context, conn *sql.DB, categories []string, delta int64) error {
+// articleExecer is a *sql.DB, or the *sql.Tx an article write runs in.
+type articleExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func adjustTaxonomyArticleCounts(ctx context.Context, conn articleExecer, categories []string, delta int64) error {
 	if conn == nil || len(categories) == 0 || delta == 0 {
 		return nil
 	}
@@ -504,11 +540,11 @@ func adjustTaxonomyArticleCounts(ctx context.Context, conn *sql.DB, categories [
 	return err
 }
 
-func incrementTaxonomyArticleCounts(ctx context.Context, conn *sql.DB, categories []string) error {
+func incrementTaxonomyArticleCounts(ctx context.Context, conn articleExecer, categories []string) error {
 	return adjustTaxonomyArticleCounts(ctx, conn, categories, 1)
 }
 
-func decrementTaxonomyArticleCounts(ctx context.Context, conn *sql.DB, categories []string) error {
+func decrementTaxonomyArticleCounts(ctx context.Context, conn articleExecer, categories []string) error {
 	return adjustTaxonomyArticleCounts(ctx, conn, categories, -1)
 }
 
@@ -523,7 +559,7 @@ func parseArticleCategoryValue(raw sql.NullString) []string {
 	return categories
 }
 
-func reconcileTaxonomyArticleCounts(ctx context.Context, conn *sql.DB, oldCategories, newCategories []string) error {
+func reconcileTaxonomyArticleCounts(ctx context.Context, conn articleExecer, oldCategories, newCategories []string) error {
 	oldSlugs := taxonomyCountSlugs(oldCategories)
 	newSlugs := taxonomyCountSlugs(newCategories)
 
@@ -2523,24 +2559,20 @@ func PostArticles(conn *sql.DB) http.HandlerFunc {
 		// Two editors filing "Letter from the editor" on the same afternoon is
 		// the ordinary case, not the rare one, so the slug is deduped rather
 		// than rejected. body.Slug comes back carrying whatever was reserved.
-		articleID, err := insertArticleWithUniqueSlug(r.Context(), conn, &body)
+		articleID, err := insertArticleWithUniqueSlug(r.Context(), conn, &body, func(tx *sql.Tx, articleID int64) error {
+			if err := db.ReplaceArticleAuthorsTx(r.Context(), tx, articleID, body.Authors); err != nil {
+				return err
+			}
+			if err := db.ReplaceArticleCategories(r.Context(), tx, articleID, body.Categories); err != nil {
+				return err
+			}
+			return incrementTaxonomyArticleCounts(r.Context(), tx, body.Categories)
+		})
 		if err != nil {
 			if errors.Is(err, errArticleSlugLockBusy) {
 				writeError(w, http.StatusServiceUnavailable, err.Error())
 				return
 			}
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if err := db.ReplaceArticleAuthors(r.Context(), conn, articleID, body.Authors); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if err := db.ReplaceArticleCategories(r.Context(), conn, articleID, body.Categories); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if err := incrementTaxonomyArticleCounts(r.Context(), conn, body.Categories); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -2612,59 +2644,62 @@ func PutArticle(conn *sql.DB) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		fields := db.ArticleToDBFields(body)
-		where, whereArgs := target.articleWhere()
-		fields = append(fields, whereArgs...)
-		result, err := db.Update(r.Context(), conn, "articles",
-			[]string{"title", "slug", "excerpt", "text", "categories", "pub_date", "mod_date", "priority", "breaking_news", "comment_status", "photo_url", "focus_keyword", "meta_description", "seo_title", "scheduled_pub_date", "canonical_url", "noindex", "photo_alt"},
-			where,
-			fields...,
-		)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		rowsAffected, err := result.RowsAffected()
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if rowsAffected == 0 {
-			writeError(w, http.StatusNotFound, "article not found")
-			return
-		}
-		if target.hasID {
-			err = db.ReplaceArticleAuthors(r.Context(), conn, target.id, authorIDsFromOverviews(body.Authors))
-		} else {
-			err = db.ReplaceArticleAuthorsBySlug(r.Context(), conn, body.Slug, authorIDsFromOverviews(body.Authors))
-		}
-		if err != nil {
+		// One transaction: the row, byline, categories index and counts land
+		// together or not at all.
+		err = db.RunArticleWriteTx(r.Context(), conn, func(tx *sql.Tx) error {
+			fields := db.ArticleToDBFields(body)
+			where, whereArgs := target.articleWhere()
+			fields = append(fields, whereArgs...)
+			result, err := db.Update(r.Context(), tx, "articles",
+				[]string{"title", "slug", "excerpt", "text", "categories", "pub_date", "mod_date", "priority", "breaking_news", "comment_status", "photo_url", "focus_keyword", "meta_description", "seo_title", "scheduled_pub_date", "canonical_url", "noindex", "photo_alt"},
+				where,
+				fields...,
+			)
+			if err != nil {
+				return err
+			}
+			rowsAffected, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if rowsAffected == 0 {
+				return errArticleNotFound
+			}
+			if target.hasID {
+				err = db.ReplaceArticleAuthorsTx(r.Context(), tx, target.id, authorIDsFromOverviews(body.Authors))
+			} else {
+				err = db.ReplaceArticleAuthorsBySlugTx(r.Context(), tx, body.Slug, authorIDsFromOverviews(body.Authors))
+			}
+			// Exact, not errors.Is: only the by-slug lookup's bare ErrNoRows
+			// means the article is gone. A missing author wraps ErrNoRows too
+			// ("lookup author N") and stays a 500, as before.
 			if err == sql.ErrNoRows {
-				writeError(w, http.StatusNotFound, "article not found")
-				return
+
+				return errArticleNotFound
 			}
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		// Keyed on the new slug, because the UPDATE above may have renamed it.
-		// Unconditional, unlike the taxonomy counts: the index describes where
-		// the article is filed, which is true of archived rows too: they are
-		// excluded by the listing's own archived_at predicate, not by being
-		// missing from here.
-		if target.hasID {
-			err = db.ReplaceArticleCategories(r.Context(), conn, target.id, body.Categories)
-		} else {
-			err = db.ReplaceArticleCategoriesBySlug(r.Context(), conn, body.Slug, body.Categories)
-		}
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if isActiveArticle {
-			if err := reconcileTaxonomyArticleCounts(r.Context(), conn, oldCategories, body.Categories); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
+			if err != nil {
+				return err
 			}
+			// Keyed on the new slug, because the UPDATE above may have renamed it.
+			// Unconditional, unlike the taxonomy counts: the index describes where
+			// the article is filed, which is true of archived rows too: they are
+			// excluded by the listing's own archived_at predicate, not by being
+			// missing from here.
+			if target.hasID {
+				err = db.ReplaceArticleCategories(r.Context(), tx, target.id, body.Categories)
+			} else {
+				err = db.ReplaceArticleCategoriesBySlug(r.Context(), tx, body.Slug, body.Categories)
+			}
+			if err != nil {
+				return err
+			}
+			if isActiveArticle {
+				return reconcileTaxonomyArticleCounts(r.Context(), tx, oldCategories, body.Categories)
+			}
+			return nil
+		})
+		if writeArticleWriteError(w, err) {
+			return
 		}
 		purge.done()
 		activity.LogRequest(r, "article_updated", body.Title, "slug", body.Slug)
@@ -2974,60 +3009,58 @@ func PatchArticle(conn *sql.DB) http.HandlerFunc {
 			return
 		}
 		targetSlug := target.slug
+		if newSlug, ok := body["slug"].(string); ok && strings.TrimSpace(newSlug) != "" {
+			targetSlug = strings.TrimSpace(newSlug)
+		}
 		setCols = append(setCols, "mod_date")
 		setArgs = append(setArgs, time.Now().UTC().Format("2006-01-02 15:04:05"))
-		if len(setCols) > 0 {
+		// One transaction: the row, byline, categories index and counts land
+		// together or not at all.
+		err = db.RunArticleWriteTx(r.Context(), conn, func(tx *sql.Tx) error {
 			where, whereArgs := target.articleWhere()
-			result, err := db.Update(r.Context(), conn, "articles", setCols, where, append(setArgs, whereArgs...)...)
+			result, err := db.Update(r.Context(), tx, "articles", setCols, where, append(append([]any{}, setArgs...), whereArgs...)...)
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
+				return err
 			}
 			rowsAffected, err := result.RowsAffected()
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
+				return err
 			}
 			if rowsAffected == 0 {
-				writeError(w, http.StatusNotFound, "article not found")
-				return
+				return errArticleNotFound
 			}
-			if newSlug, ok := body["slug"].(string); ok && strings.TrimSpace(newSlug) != "" {
-				targetSlug = strings.TrimSpace(newSlug)
+			if authorIDs != nil {
+				if target.hasID {
+					err = db.ReplaceArticleAuthorsTx(r.Context(), tx, target.id, *authorIDs)
+				} else {
+					err = db.ReplaceArticleAuthorsBySlugTx(r.Context(), tx, targetSlug, *authorIDs)
+				}
+				// Exact: see PutArticle. A missing author stays a 500.
+				if err == sql.ErrNoRows {
+					return errArticleNotFound
+				}
+				if err != nil {
+					return err
+				}
 			}
-		}
-		if authorIDs != nil {
+			// nextCategories is oldCategories unless this patch carried a categories
+			// field, so an unrelated patch rewrites the index to what it already
+			// held rather than clearing it.
 			if target.hasID {
-				err = db.ReplaceArticleAuthors(r.Context(), conn, target.id, *authorIDs)
+				err = db.ReplaceArticleCategories(r.Context(), tx, target.id, nextCategories)
 			} else {
-				err = db.ReplaceArticleAuthorsBySlug(r.Context(), conn, targetSlug, *authorIDs)
+				err = db.ReplaceArticleCategoriesBySlug(r.Context(), tx, targetSlug, nextCategories)
 			}
 			if err != nil {
-				if err == sql.ErrNoRows {
-					writeError(w, http.StatusNotFound, "article not found")
-					return
-				}
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
+				return err
 			}
-		}
-		// nextCategories is oldCategories unless this patch carried a categories
-		// field, so an unrelated patch rewrites the index to what it already
-		// held rather than clearing it.
-		if target.hasID {
-			err = db.ReplaceArticleCategories(r.Context(), conn, target.id, nextCategories)
-		} else {
-			err = db.ReplaceArticleCategoriesBySlug(r.Context(), conn, targetSlug, nextCategories)
-		}
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			if isActiveArticle {
+				return reconcileTaxonomyArticleCounts(r.Context(), tx, oldCategories, nextCategories)
+			}
+			return nil
+		})
+		if writeArticleWriteError(w, err) {
 			return
-		}
-		if isActiveArticle {
-			if err := reconcileTaxonomyArticleCounts(r.Context(), conn, oldCategories, nextCategories); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
 		}
 		logTarget := targetSlug
 		if rawTitle, ok := body["title"].(string); ok && strings.TrimSpace(rawTitle) != "" {

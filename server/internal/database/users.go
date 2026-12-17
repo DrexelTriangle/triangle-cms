@@ -108,6 +108,36 @@ func EnsureArticleAuthorsIndex(ctx context.Context, conn *sql.DB) error {
 	return err
 }
 
+// EnsureArticleAuthorsAutoIncrement makes articles_authors.id AUTO_INCREMENT,
+// so ReplaceArticleAuthors can insert links without choosing ids.
+//
+// The ETL owns this table and creates it as `id BIGINT PRIMARY KEY` with no
+// AUTO_INCREMENT, numbering its own rows from 1, so this has to be re-applied
+// after every reseed, like EnsureArticleAuthorsIndex. Explicit ids still load
+// into an AUTO_INCREMENT column, so the ETL is unaffected; nothing in the CMS,
+// the ETL or the public site reads the id itself.
+//
+// Checked first because MODIFY rebuilds the table; on an already-migrated
+// table this is one information_schema read.
+func EnsureArticleAuthorsAutoIncrement(ctx context.Context, conn interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}) error {
+	var extra string
+	err := conn.QueryRowContext(ctx, `
+		SELECT EXTRA FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'articles_authors' AND COLUMN_NAME = 'id'
+	`).Scan(&extra)
+	if err != nil {
+		return err
+	}
+	if strings.Contains(strings.ToLower(extra), "auto_increment") {
+		return nil
+	}
+	_, err = conn.ExecContext(ctx, "ALTER TABLE articles_authors MODIFY `id` BIGINT NOT NULL AUTO_INCREMENT")
+	return err
+}
+
 // EnsureArticlesSearchIndex adds the FULLTEXT indexes public search ranks on.
 //
 // Two indexes, not one: the combined index answers "does this article match at

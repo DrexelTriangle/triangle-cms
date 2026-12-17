@@ -169,6 +169,11 @@ func main() {
 	if err := database.EnsureArticleAuthorsIndex(context.Background(), db); err != nil {
 		slog.Error("failed to index article authors; byline lookups scan the join table", "error", err)
 	}
+	// Non-fatal: ReplaceArticleAuthors applies the same migration itself the
+	// first time an insert needs it, and retries.
+	if err := database.EnsureArticleAuthorsAutoIncrement(context.Background(), db); err != nil {
+		slog.Error("failed to make articles_authors.id AUTO_INCREMENT; the first byline save will retry it", "error", err)
+	}
 	if err := database.EnsureArticlesBreakingNewsIndex(context.Background(), db); err != nil {
 		slog.Error("failed to index breaking-news articles; the homepage banner lookup scans the table", "error", err)
 	}

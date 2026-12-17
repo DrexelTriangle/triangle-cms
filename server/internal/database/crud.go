@@ -43,7 +43,7 @@ func Insert(ctx context.Context, conn execer, table string, cols []string, value
 	return conn.ExecContext(ctx, query, values...)
 }
 
-func Update(ctx context.Context, conn *sql.DB, table string, cols []string, where string, args ...any) (sql.Result, error) {
+func Update(ctx context.Context, conn execer, table string, cols []string, where string, args ...any) (sql.Result, error) {
 	if len(cols) == 0 {
 		return nil, fmt.Errorf("update requires at least one column")
 	}

@@ -129,7 +129,10 @@ func ReplaceArticleCategories(ctx context.Context, conn execer, articleID int64,
 // paths, which address an article by slug. A slug that matches nothing is not an
 // error here: the caller's own UPDATE already reported that as a 404, and
 // failing again would turn one missing article into a 500.
-func ReplaceArticleCategoriesBySlug(ctx context.Context, conn *sql.DB, slug string, categories []string) error {
+func ReplaceArticleCategoriesBySlug(ctx context.Context, conn interface {
+	execer
+	queryRower
+}, slug string, categories []string) error {
 	var articleID int64
 	switch err := conn.QueryRowContext(ctx,
 		"SELECT `id` FROM `articles` WHERE `slug` = ? LIMIT 1", strings.TrimSpace(slug),
