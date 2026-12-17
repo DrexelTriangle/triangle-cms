@@ -7,6 +7,11 @@ Every item has evidence (`file:line`, relative to `server/`) and one of two labe
 - **confirm**: the code allows it, but whether it happens, or how often, needs
   phase 2 telemetry. The query or metric that settles it is named.
 
+**Phase 2 (2026-12-17):** every "confirm" item now has a verdict in
+[§7](#7-phase-2-verdicts-from-production-telemetry), with the numbers from
+[`telemetry.md`](telemetry.md). New findings from the telemetry are in §8. The
+plan that follows from both is in [`cuts.md`](cuts.md).
+
 Nothing here has been changed. Ranked within each section by likely impact.
 Counts like "R=7" come from [`inventory.md`](inventory.md) and are upper bounds
 (every branch counted).
@@ -139,3 +144,66 @@ only, and get statement counts from Loki (L1).
 - `SELECT decided_via, status, COUNT(*) FROM classifieds GROUP BY 1, 2`.
 - `SELECT COUNT(*) FROM cms_polls WHERE status = 'active'` (overlapping live polls).
 - `SELECT role, COUNT(*) FROM cms_users GROUP BY role` (S12 exposure).
+
+## 7. Phase 2 verdicts from production telemetry
+
+Data: [`telemetry.md`](telemetry.md), collected 2026-12-17. Prometheus and Loki
+cover **14 days** (2026-12-03 to 2026-12-17), because both keep only two weeks,
+so no 30-day window exists. performance_schema is off on DB1 and DB2, so D1 and
+D4 were replaced by `GLOBAL_STATUS` snapshots. Section anchors in the evidence
+column point into `telemetry.md`.
+
+Verdicts:
+
+- **confirmed**: telemetry shows it happening.
+- **condition present**: the precondition holds, but the harm itself was not
+  measured.
+- **not observed**: zero events in the window. The race or path still exists.
+- **moot**: the code path gets no traffic or has no data.
+- **open**: telemetry cannot answer it, and the reason is given.
+
+| # | verdict | numbers | evidence |
+|---|---|---|---|
+| S1 | **condition present** | 127 live articles have `mod_date >= article_embeddings.updated_at`, four times the 32-row window `StaleEmbeddingArticles` reads. So the window can stay full of touched-but-unchanged rows. Whether a real text change is stuck behind them needs the stored hash compared with a recomputed one, which was not done because the hash is computed in Go. The reconciler did log `embedded articles` 22 times in 14d (11 per slot). Live articles with no embedding: 0. | [D3/Q5](telemetry.md#embedding-staleness-d3-q5), [L2](telemetry.md#l2l4-log-events) |
+| S2 | **confirmed, small** | 2 of 102 taxonomy rows differ from a fresh rebuild, each by 1: `news` stored 2,535 against 2,536 computed, `from-the-editor` 12 against 11. | [Q4](telemetry.md#taxonomy-drift-q4) |
+| S5 | **not observed** | 0 `Duplicate entry` lines and 0 `level=ERROR` lines in 14d, against 40 creates and 714 PATCHes. The exact L3 string was not queried, because the agent's command filter blocks the word `insert`. | [L2–L4](telemetry.md#l2l4-log-events), [M1](telemetry.md#per-route-latency-and-cost-ranked-by-rate--p95-m1-m2) |
+| S7 | **confirmed once** | 1 of 39 archived articles has `mod_date > archived_at`. Something other than PUT/PATCH could also have touched it (an ETL or backfill write), so it is an upper bound. | [Q8](telemetry.md#archived-rows-edited-later-q8) |
+| S11 | **not observed** | `auth: refresh failed` 0 and `auth: deleting` 0 in 14d. | [L2](telemetry.md#l2l4-log-events) |
+| S14 | **open** | Checking the edge `Set-Cookie` needs an HTTP request through Cloudflare, which is outside a read-only telemetry pull. Check by hand with `curl -sI` on `/v1/auth/login`. | none |
+| N1 | **confirmed, low value** | `PATCH /v1/articles/{slug}`: 714 requests, mean 81 ms, p95 99.6 ms, p99 360 ms, 58 s total in 14d (0.6% of all request time). `POST /v1/articles`: 40 requests, mean 78 ms. The scheduler path almost never runs: `schedule tick applied` was logged once in 14d. | [M2](telemetry.md#per-route-latency-and-cost-ranked-by-rate--p95-m1-m2), [L2](telemetry.md#l2l4-log-events) |
+| N3 | **moot** | All quiz routes had 0 requests in 14d, and `cms_quizzes` has 0 rows. | [zero-traffic](telemetry.md#routes-with-no-traffic-m1), [D2](telemetry.md#table-sizes-d2) |
+| N7 | **confirmed, bigger than expected** | Homepage cache hit rate is **34%** (miss 23,103, hit 12,004 in 14d). The 15 s TTL is shorter than the 34 s gap between requests per slot. `GET /v1/homepage` ranks 3rd by rate × p95 and 5th by total time (964 s, p95 72 ms). | [M3](telemetry.md#caches-and-cdn-m3-m4) |
+| R3 | **open** | No per-statement data without performance_schema. Still a lead from static analysis only. | none |
+| R6 | **open** | Neither the metrics nor the request log record whether auth was by bearer or by cookie. DB1 shows 30,781 lifetime `Com_update` against about 55 article edits in 30d, and this write is one candidate source. | [D1 fallback](telemetry.md#statement-mix-fallback-for-d1) |
+| W1 | **condition present** | The same 127 rows as S1 had their `mod_date` bumped after their last embedding. `cms_activity` counts 5,907 `article_updated` events since August. The share of saves that change nothing needs the hash comparison from S1. | [D3](telemetry.md#embedding-staleness-d3-q5), [Q10](telemetry.md#cms_activity-q10) |
+| W3 | **confirmed no-op (embeddings)** | There are 0 embedding rows without an article, so `DeleteOrphanedEmbeddings` currently deletes nothing on every pass. The imaging orphan count was not pulled. The cost per pass is unmeasured without D1. | [Q5](telemetry.md#embedding-staleness-d3-q5) |
+| D-5 | **confirmed, slow growth** | `cms_activity` holds 6,956 rows and 3.9 MB, about 1,600 rows a month since 2026-08-06, and is never trimmed. Not urgent: years from mattering. | [D2](telemetry.md#table-sizes-d2), [Q10](telemetry.md#cms_activity-q10) |
+| D-6 | **confirmed present; dead only between reseeds** | `seo` has 10,081 rows, 1.6 MB and no secondary index. `cms_settings.articles_seo_backfilled` is set, so `BackfillArticleSEOFromYoast` returns before it reads `seo` (`internal/database/users.go:149-160`). The table is read again only if the flag is cleared, for example by a local reseed that wipes `cms_settings`. Whether a prod reseed should ever re-run the backfill decides whether `seo` can go. 318 live articles have no `seo` row. | [D2](telemetry.md#table-sizes-d2), [extras](telemetry.md#extras) |
+| D-7 | **74 of 136 routes had zero traffic in 14d** | 30 days cannot be shown, because of retention. The list is in [`telemetry.md`](telemetry.md#routes-with-no-traffic-m1), with callers and `cms_activity` evidence from August onwards. Real dead-code candidates (no caller in the CMS frontend or Scalene, and no traffic) are the four legacy poll write routes, the two exhibit-spotlight settings routes, `PUT /v1/articles/{slug}` and the Slack interaction route. | [M1](telemetry.md#per-route-latency-and-cost-ranked-by-rate--p95-m1-m2) |
+| D-8 | **confirmed** | `cms_poll_counts` has 0 rows. `cms_settings.poll_title` is still present. `PATCH /v1/poll/title` and `POST`/`PATCH`/`DELETE /v1/poll/options` had no traffic in 14d and have no caller in either client. Scalene still reads `GET /v1/poll/title` and `GET /v1/poll/options` (17,181 requests each), and those now serve the live poll. | [D2](telemetry.md#table-sizes-d2), [zero-traffic](telemetry.md#routes-with-no-traffic-m1) |
+| D-9 | **confirmed, tiny** | 193 of 197 `cms_sessions` rows are expired, the oldest by 126 days. All 3 `article_previews` are expired. | [Q9](telemetry.md#expired-rows-q9) |
+
+Sizing for the state-machine and "certain" items, from the
+[extras](telemetry.md#extras):
+
+- **S12**: 9 admins and 17 editors.
+- **S13**: 35 of the 3,062 sent deliveries were tests.
+- **S15**: classifieds has 2 rows, both decided via the CMS, and Slack
+  moderation is disabled in prod.
+- **Polls**: exactly 1 poll is active, so no overlapping live polls.
+- **Newsletter worker**: 0 deliveries with `error LIKE 'interrupted%'`, 5
+  failed, and no lease-lost or daily-cap log lines in 14d.
+
+## 8. New findings from phase 2
+
+| # | finding | evidence | label |
+|---|---|---|---|
+| P1 | **The two author routes take 54% of all request time.** `GET /v1/authors/{slug}/articles` (public): 99,039 requests, mean 33 ms, 3,307 s. `GET /v1/authors` (dashboard): 5,978 requests, mean 303 ms, 1,814 s. `authors` has no secondary index, so `WHERE login = ?` scans it. `articles_authors` is indexed on `(articles_id, author_id)` only, so the `author_id` join in `GetAuthors` and the `au.login = ?` subquery in `queryArticles` (`internal/handlers/handlers.go:1660-1662`) scan it as well. The filter runs twice per request: once in `countArticles` and once in `queryArticles`. | [M2](telemetry.md#per-route-latency-and-cost-ranked-by-rate--p95-m1-m2), [D2](telemetry.md#table-sizes-d2); `internal/database/users.go:95-110` | certain (indexes); the speed-up is an estimate until checked with `EXPLAIN` |
+| P2 | A response-shape issue on `GET /v1/authors`. It was reported to the maintainer directly rather than in this public repo, and the fix is bundled with F2 in `cuts.md`. | withheld | certain |
+| P3 | **The homepage cache misses two times in three** (see N7). The TTL is shorter than the gap between requests per slot, and each slot keeps its own copy. | [M3](telemetry.md#caches-and-cdn-m3-m4) | confirmed |
+| P4 | **29.6% of requests are health checks and scrapes.** `GET /v1/health/db` 266,326 (about 13 a minute), `GET /metrics` 161,245, `GET /v1/health` 25,103. They are cheap (0.3 ms mean for `health/db`), but they are noise in every per-route view. | [request volume](telemetry.md#request-volume) | confirmed, low priority |
+| P5 | **69% of SELECTs on DB1 and 75% on DB2 are full scans**, reading about 1,100 to 2,500 rows a second. P1 explains part of it. The rest cannot be attributed without performance_schema or the slow log. | [D1 fallback](telemetry.md#statement-mix-fallback-for-d1) | confirmed (aggregate); open (attribution) |
+| P6 | **6.5% of `GET /v1/articles/{slug}` requests fail**: 21,521 answer 404 and 8,052 answer 400. `GET /v1/authors/{slug}/articles` shows the same pattern (2,175 404s, 712 400s). These are likely crawlers on legacy URLs. They are cheap, but they are where the `legacy_redirects` map could be checked. | [status mix](telemetry.md#request-volume) | confirmed; cause open |
+| P7 | **Slack classified moderation is disabled in prod.** The WARN is logged at every start, and the Slack interaction route got 0 requests. | [L2–L4 WARN list](telemetry.md#l2l4-log-events) | confirmed |
+| P8 | **Quizzes were never used.** `cms_quizzes` and `cms_quiz_answer_counts` have 0 rows, and all 9 quiz routes had 0 requests. The feature is still wired into the CMS frontend, the Scalene embed, the article publish gate (S9) and `quiz_references.go`. | [D2](telemetry.md#table-sizes-d2) | confirmed |
+| P9 | **Editorial admin features are rarely used, but they are used.** Last use: taxonomy edits 2026-10-10, settings changes 2026-10-29, comment moderation 2026-09-14 (while 917 comments are marked spam). They are not dead. Removing them is a product call, not a cleanup. | [Q10](telemetry.md#cms_activity-q10) | confirmed |
