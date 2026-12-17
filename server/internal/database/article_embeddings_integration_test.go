@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -265,6 +266,114 @@ func TestArticleEmbeddings_StaleDetectionUsesTheHashNotJustModDate(t *testing.T)
 			ids[i] = source.ArticleID
 		}
 		t.Errorf("stale articles = %v, want only the one whose text changed (%d)", ids, edited)
+	}
+}
+
+// Every save writes mod_date, so a burst of saves that change no embedded text
+// used to fill the LIMIT window for ever: the hash filter ran in Go after the
+// LIMIT, and nothing moved the unchanged rows out. A real edit ranked below
+// them was then never re-embedded.
+func TestArticleEmbeddings_NoOpSavesDoNotHideARealEdit(t *testing.T) {
+	conn := articleEmbeddingsTestDB(t)
+	ctx := context.Background()
+	// Three windows of no-op rows: more than one call's first window, and still
+	// within what three calls of staleEmbeddingMaxPages windows each can clear.
+	const window = 4
+	if staleEmbeddingMaxPages*3 < 3+1 {
+		t.Fatalf("staleEmbeddingMaxPages = %d is too small for this test's three passes", staleEmbeddingMaxPages)
+	}
+
+	edited := seedEmbeddingArticle(t, conn, "edited", "Headline", "<p>Original body</p>", "2026-01-01 12:00:00", "2026-06-01 12:00:00")
+	var noops []int64
+	for i := range window * 3 {
+		id := seedEmbeddingArticle(t, conn, "noop-"+strconv.Itoa(i), "Headline", "<p>Original body</p>",
+			"2026-01-01 12:00:00", "2026-06-02 12:00:00")
+		noops = append(noops, id)
+	}
+
+	original := BuildEmbeddingSource(0, "Headline", "", "<p>Original body</p>")
+	for _, id := range append([]int64{edited}, noops...) {
+		if err := SaveArticleEmbedding(ctx, conn, id, testVector(0), original.Hash, "current-model"); err != nil {
+			t.Fatalf("save embedding: %v", err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "UPDATE article_embeddings SET updated_at = '2026-01-02 00:00:00'"); err != nil {
+		t.Fatalf("age embeddings: %v", err)
+	}
+	// The real edit is older than every no-op save, so it ranks below all of them.
+	if _, err := conn.ExecContext(ctx,
+		"UPDATE articles SET `text` = '<p>Rewritten body</p>' WHERE id = ?", edited); err != nil {
+		t.Fatalf("edit article: %v", err)
+	}
+
+	var found bool
+	for pass := 0; pass < 3 && !found; pass++ {
+		sources, err := StaleEmbeddingArticles(ctx, conn, window)
+		if err != nil {
+			t.Fatalf("find stale: %v", err)
+		}
+		for _, source := range sources {
+			if source.ArticleID != edited {
+				t.Errorf("pass %d queued unchanged article %d", pass, source.ArticleID)
+			}
+			found = found || source.ArticleID == edited
+		}
+	}
+	if !found {
+		t.Fatalf("the edited article was never returned behind %d no-op saves", len(noops))
+	}
+
+	// The no-op rows were marked checked, so they no longer occupy the window.
+	var stillCandidates int
+	if err := conn.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM articles a JOIN article_embeddings e ON e.article_id = a.id
+		WHERE a.mod_date >= e.updated_at AND a.id <> ?`, edited).Scan(&stillCandidates); err != nil {
+		t.Fatalf("count candidates: %v", err)
+	}
+	if stillCandidates != 0 {
+		t.Errorf("%d unchanged articles still sit in the stale window", stillCandidates)
+	}
+}
+
+// The checked-mark must not swallow an edit that lands between reading the
+// window and marking it: the mark is guarded on the text being unchanged.
+func TestArticleEmbeddings_CheckedMarkSkipsAConcurrentEdit(t *testing.T) {
+	conn := articleEmbeddingsTestDB(t)
+	ctx := context.Background()
+
+	id := seedEmbeddingArticle(t, conn, "raced", "Headline", "<p>Original body</p>", "2026-01-01 12:00:00", "2026-06-01 12:00:00")
+	original := BuildEmbeddingSource(id, "Headline", "", "<p>Original body</p>")
+	if err := SaveArticleEmbedding(ctx, conn, id, testVector(0), original.Hash, "current-model"); err != nil {
+		t.Fatalf("save embedding: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, "UPDATE article_embeddings SET updated_at = '2026-01-02 00:00:00'"); err != nil {
+		t.Fatalf("age embeddings: %v", err)
+	}
+
+	// What the window read saw...
+	candidate := unchangedEmbeddingCandidate{
+		articleID: id, hash: original.Hash,
+		title: sql.NullString{String: "Headline", Valid: true},
+		tags:  sql.NullString{String: "", Valid: true},
+		body:  sql.NullString{String: "<p>Original body</p>", Valid: true},
+	}
+	// ...then an editor saves a real change (mod_date in the past keeps this
+	// independent of the wall clock)...
+	if _, err := conn.ExecContext(ctx,
+		"UPDATE articles SET `text` = '<p>Rewritten body</p>', mod_date = '2026-06-01 12:00:00' WHERE id = ?", id); err != nil {
+		t.Fatalf("edit article: %v", err)
+	}
+	// ...before the mark is written.
+	if err := markEmbeddingChecked(ctx, conn, candidate); err != nil {
+		t.Fatalf("mark checked: %v", err)
+	}
+
+	sources, err := StaleEmbeddingArticles(ctx, conn, 10)
+	if err != nil {
+		t.Fatalf("find stale: %v", err)
+	}
+	if len(sources) != 1 || sources[0].ArticleID != id {
+		t.Errorf("stale articles = %+v, want the concurrently edited article %d", sources, id)
 	}
 }
 
