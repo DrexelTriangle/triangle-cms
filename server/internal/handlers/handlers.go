@@ -463,53 +463,20 @@ func visibleSubsectionsOf(ctx context.Context, conn *sql.DB, parentSlug string) 
 	return subsections, nil
 }
 
-func taxonomyCountSlugs(categories []string) []string {
-	uniqueSlugs := make([]string, 0, len(categories))
-	seen := make(map[string]struct{}, len(categories))
-	for _, category := range categories {
-		slug := db.CanonicalizeSlug(category)
-		if slug == "" {
-			continue
-		}
-		if _, ok := seen[slug]; ok {
-			continue
-		}
-		seen[slug] = struct{}{}
-		uniqueSlugs = append(uniqueSlugs, slug)
-	}
-	return uniqueSlugs
-}
-
-func adjustTaxonomyArticleCounts(ctx context.Context, conn *sql.DB, categories []string, delta int64) error {
-	if conn == nil || len(categories) == 0 || delta == 0 {
+// recountTaxonomyArticleCounts recounts the sections and subsections an article
+// counts toward, given its categories before and after a write. It replaces a
+// ±1 on the exact slug, which counted drafts, skipped aliases and ancestors,
+// and was not applied on publish or unpublish, so it drifted from the rebuild.
+// See db.RecountTaxonomyForCategories for the one definition both now share.
+func recountTaxonomyArticleCounts(ctx context.Context, conn db.TaxonomyCountConn, categorySets ...[]string) error {
+	if conn == nil {
 		return nil
 	}
-
-	uniqueSlugs := taxonomyCountSlugs(categories)
-	if len(uniqueSlugs) == 0 {
-		return nil
+	var all []string
+	for _, categories := range categorySets {
+		all = append(all, categories...)
 	}
-
-	placeholders := make([]string, 0, len(uniqueSlugs))
-	args := make([]any, 0, len(uniqueSlugs)+2)
-	args = append(args, string(models.TaxonomyTypeSection), string(models.TaxonomyTypeSubsection))
-	for _, slug := range uniqueSlugs {
-		placeholders = append(placeholders, "?")
-		args = append(args, slug)
-	}
-
-	query := "UPDATE site_taxonomy SET article_count = GREATEST(0, article_count + ?) WHERE kind IN (?, ?) AND slug IN (" + strings.Join(placeholders, ", ") + ")"
-	args = append([]any{delta}, args...)
-	_, err := conn.ExecContext(ctx, query, args...)
-	return err
-}
-
-func incrementTaxonomyArticleCounts(ctx context.Context, conn *sql.DB, categories []string) error {
-	return adjustTaxonomyArticleCounts(ctx, conn, categories, 1)
-}
-
-func decrementTaxonomyArticleCounts(ctx context.Context, conn *sql.DB, categories []string) error {
-	return adjustTaxonomyArticleCounts(ctx, conn, categories, -1)
+	return db.RecountTaxonomyForCategories(ctx, conn, all)
 }
 
 func parseArticleCategoryValue(raw sql.NullString) []string {
@@ -521,42 +488,6 @@ func parseArticleCategoryValue(raw sql.NullString) []string {
 		return strings.Split(raw.String, ",")
 	}
 	return categories
-}
-
-func reconcileTaxonomyArticleCounts(ctx context.Context, conn *sql.DB, oldCategories, newCategories []string) error {
-	oldSlugs := taxonomyCountSlugs(oldCategories)
-	newSlugs := taxonomyCountSlugs(newCategories)
-
-	oldSet := make(map[string]struct{}, len(oldSlugs))
-	for _, slug := range oldSlugs {
-		oldSet[slug] = struct{}{}
-	}
-	newSet := make(map[string]struct{}, len(newSlugs))
-	for _, slug := range newSlugs {
-		newSet[slug] = struct{}{}
-	}
-
-	toDecrement := make([]string, 0)
-	for _, slug := range oldSlugs {
-		if _, ok := newSet[slug]; !ok {
-			toDecrement = append(toDecrement, slug)
-		}
-	}
-
-	toIncrement := make([]string, 0)
-	for _, slug := range newSlugs {
-		if _, ok := oldSet[slug]; !ok {
-			toIncrement = append(toIncrement, slug)
-		}
-	}
-
-	if err := decrementTaxonomyArticleCounts(ctx, conn, toDecrement); err != nil {
-		return err
-	}
-	if err := incrementTaxonomyArticleCounts(ctx, conn, toIncrement); err != nil {
-		return err
-	}
-	return nil
 }
 
 func loadArticleCategoriesByArchiveState(ctx context.Context, conn *sql.DB, target articleTarget, archived bool) ([]string, bool, error) {
@@ -2540,7 +2471,7 @@ func PostArticles(conn *sql.DB) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if err := incrementTaxonomyArticleCounts(r.Context(), conn, body.Categories); err != nil {
+		if err := recountTaxonomyArticleCounts(r.Context(), conn, body.Categories); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -2607,7 +2538,7 @@ func PutArticle(conn *sql.DB) http.HandlerFunc {
 		if rejectTakenSlug(w, r, conn, target, strings.TrimSpace(body.Slug)) {
 			return
 		}
-		oldCategories, isActiveArticle, err := loadArticleCategoriesByArchiveState(r.Context(), conn, target, false)
+		oldCategories, _, err := loadArticleCategoriesByArchiveState(r.Context(), conn, target, false)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -2660,11 +2591,12 @@ func PutArticle(conn *sql.DB) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if isActiveArticle {
-			if err := reconcileTaxonomyArticleCounts(r.Context(), conn, oldCategories, body.Categories); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
+		// Old and new categories both: a PUT can move the article between
+		// sections, and can publish or unpublish it, which changes whether it
+		// counts at all.
+		if err := recountTaxonomyArticleCounts(r.Context(), conn, oldCategories, body.Categories); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
 		purge.done()
 		activity.LogRequest(r, "article_updated", body.Title, "slug", body.Slug)
@@ -2709,7 +2641,7 @@ func PatchArticle(conn *sql.DB) http.HandlerFunc {
 			return
 		}
 		var authorIDs *[]int64
-		oldCategories, isActiveArticle, err := loadArticleCategoriesByArchiveState(r.Context(), conn, target, false)
+		oldCategories, _, err := loadArticleCategoriesByArchiveState(r.Context(), conn, target, false)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -3023,11 +2955,11 @@ func PatchArticle(conn *sql.DB) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if isActiveArticle {
-			if err := reconcileTaxonomyArticleCounts(r.Context(), conn, oldCategories, nextCategories); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
+		// Unconditional: a PATCH that only publishes or unpublishes leaves the
+		// categories alone but still moves the article in or out of the count.
+		if err := recountTaxonomyArticleCounts(r.Context(), conn, oldCategories, nextCategories); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
 		logTarget := targetSlug
 		if rawTitle, ok := body["title"].(string); ok && strings.TrimSpace(rawTitle) != "" {
@@ -3087,7 +3019,7 @@ func DeleteArticle(conn *sql.DB) http.HandlerFunc {
 			writeError(w, http.StatusNotFound, "article not found")
 			return
 		}
-		if err := decrementTaxonomyArticleCounts(r.Context(), conn, categories); err != nil {
+		if err := recountTaxonomyArticleCounts(r.Context(), conn, categories); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -3145,7 +3077,7 @@ func RestoreArticle(conn *sql.DB) http.HandlerFunc {
 			writeError(w, http.StatusNotFound, "article not found")
 			return
 		}
-		if err := incrementTaxonomyArticleCounts(r.Context(), conn, categories); err != nil {
+		if err := recountTaxonomyArticleCounts(r.Context(), conn, categories); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
