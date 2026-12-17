@@ -45,6 +45,11 @@ func articleAuthorsTestDB(t *testing.T, maxConns int, etlDDL bool) *sql.DB {
 		t.Fatal("timed out waiting for the article authors test lock")
 	}
 	t.Cleanup(func() {
+		// Drop the narrow fixtures: later tests create `authors` with
+		// CREATE TABLE IF NOT EXISTS and would inherit this one's columns.
+		for _, table := range []string{"articles_authors", "articles", "authors"} {
+			_, _ = lockConn.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+table)
+		}
 		_, _ = lockConn.ExecContext(context.Background(), "SELECT RELEASE_LOCK(?)", "cms_integration_test_shared_tables")
 		lockConn.Close()
 		conn.Close()
