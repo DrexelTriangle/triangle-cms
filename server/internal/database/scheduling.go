@@ -96,6 +96,15 @@ func PublishDueArticles(ctx context.Context, conn *sql.DB) (int64, []int64, erro
 	if err != nil {
 		return 0, nil, err
 	}
+
+	// Publishing moves an article into the set article_count counts. Logged
+	// rather than returned: the articles are already live, the next tick will
+	// not see them again, and failing the tick would also skip the poll
+	// reconcile. The count heals on the next write to those sections or the
+	// boot rebuild.
+	if err := RecountTaxonomyForArticles(ctx, conn, ids); err != nil {
+		slog.Error("scheduler: recount taxonomy article counts failed", "article_ids", ids, "error", err)
+	}
 	return n, ids, nil
 }
 

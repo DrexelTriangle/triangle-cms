@@ -1079,7 +1079,7 @@ func ancestorChain(parents map[string]string, slug string) []string {
 // would have counted those articles for Food while dropping them from
 // Entertainment, a section quietly shorter than the sum of its subsections,
 // which is the same silent-omission failure the alias seeding exists to fix.
-func taxonomyMatchSlugs(ctx context.Context, conn *sql.DB) (map[string][]string, error) {
+func taxonomyMatchSlugs(ctx context.Context, conn TaxonomyCountConn) (map[string][]string, error) {
 	rows, err := conn.QueryContext(ctx, `
 		SELECT slug, kind, COALESCE(parent_slug, '')
 		FROM site_taxonomy
@@ -1179,17 +1179,27 @@ func TaxonomyCountCondition(slugs []string) (string, []any) {
 	return condition, args
 }
 
+// TaxonomyCountConn is what the article_count recount needs: a *sql.DB, or a
+// *sql.Tx when the recount has to commit with the article write it follows.
+type TaxonomyCountConn interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// taxonomyCountedArticles is the one definition of the articles that
+// site_taxonomy.article_count counts: live ones (published, not in the future,
+// not archived). Drafts and scheduled articles are not counted until they go
+// live. Every write path recounts with this predicate rather than adjusting the
+// stored number by ±1, so the incremental and full-rebuild values cannot drift.
+const taxonomyCountedArticles = "`archived_at` IS NULL AND `pub_date` IS NOT NULL AND `pub_date` <= UTC_TIMESTAMP()"
+
 // countArticlesForSlugs counts the articles a taxonomy row matches, over the
 // same population the public listing shows, so article_count equals the total a
 // reader actually pages through.
-func countArticlesForSlugs(ctx context.Context, conn *sql.DB, slug string, matched []string) (int64, error) {
-	condition, args := TaxonomyCountCondition(matched)
-	if condition == "" {
-		return 0, nil
-	}
-	var count int64
-	query := "SELECT COUNT(*) FROM `articles` WHERE `archived_at` IS NULL AND `pub_date` IS NOT NULL AND `pub_date` <= UTC_TIMESTAMP() AND " + condition
-	if err := conn.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+func countArticlesForSlugs(ctx context.Context, conn TaxonomyCountConn, slug string, matched []string) (int64, error) {
+	count, err := countLiveArticlesForSlugs(ctx, conn, matched)
+	if err != nil {
 		return 0, err
 	}
 	if count == 0 {
@@ -1201,6 +1211,23 @@ func countArticlesForSlugs(ctx context.Context, conn *sql.DB, slug string, match
 		// Name it out loud.
 		slog.Warn("taxonomy slug matches no articles; it likely needs a category alias",
 			"slug", slug, "matched_slugs", matched)
+	}
+	return count, nil
+}
+
+// countLiveArticlesForSlugs is countArticlesForSlugs without the zero-match
+// warning, for the per-save recount: a section whose only article was just
+// unpublished is legitimately empty, and warning on every such save would bury
+// the misconfigurations the warning exists to surface at rebuild time.
+func countLiveArticlesForSlugs(ctx context.Context, conn TaxonomyCountConn, matched []string) (int64, error) {
+	condition, args := TaxonomyCountCondition(matched)
+	if condition == "" {
+		return 0, nil
+	}
+	var count int64
+	query := "SELECT COUNT(*) FROM `articles` WHERE " + taxonomyCountedArticles + " AND " + condition
+	if err := conn.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+		return 0, err
 	}
 	return count, nil
 }
@@ -1234,7 +1261,7 @@ func ReportOrphanedArticles(ctx context.Context, conn *sql.DB) error {
 		return nil
 	}
 
-	const published = "`archived_at` IS NULL AND `pub_date` IS NOT NULL AND `pub_date` <= UTC_TIMESTAMP()"
+	const published = taxonomyCountedArticles
 
 	var orphaned int64
 	if err := conn.QueryRowContext(ctx,
@@ -1390,6 +1417,108 @@ func RebuildTaxonomyArticleCountsFor(ctx context.Context, conn *sql.DB, slugs ..
 		}
 	}
 	return nil
+}
+
+// RecountTaxonomyForCategories recounts every section and subsection row that
+// an article filed under categories counts toward: the row whose slug is the
+// category, a row that aliases it, and every ancestor of either (a row matches
+// its descendants' categories too). It runs the same query as the full rebuild,
+// so the stored number equals what a rebuild would write.
+//
+// Article write paths call this with the article's categories before AND after
+// the write, after any change that can move an article in or out of the counted
+// set: create, PUT, PATCH (categories, status or date), archive, restore, and
+// the scheduler publishing it. Recounting is idempotent, unlike ±1, so a retry
+// or a write that changed nothing cannot push the number off.
+func RecountTaxonomyForCategories(ctx context.Context, conn TaxonomyCountConn, categories []string) error {
+	values := normalizeCategoryList(categories)
+	if len(values) == 0 {
+		return nil
+	}
+	want := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		want[value] = struct{}{}
+	}
+
+	matchSlugs, err := taxonomyMatchSlugs(ctx, conn)
+	if err != nil {
+		return err
+	}
+
+	// Sorted so two concurrent recounts inside transactions update the rows in
+	// the same order and cannot deadlock on each other.
+	affected := make([]string, 0, 4)
+	for slug, matched := range matchSlugs {
+		if taxonomyRowMatchesAny(matched, want) {
+			affected = append(affected, slug)
+		}
+	}
+	slices.Sort(affected)
+
+	for _, slug := range affected {
+		count, err := countLiveArticlesForSlugs(ctx, conn, matchSlugs[slug])
+		if err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx,
+			"UPDATE site_taxonomy SET article_count = ? WHERE kind IN ('section', 'subsection') AND slug = ?",
+			count, slug,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// taxonomyRowMatchesAny reports whether a row whose match list is matched would
+// count an article carrying any of the normalized category values in want. It
+// expands each slug exactly as TaxonomyCountCondition does.
+func taxonomyRowMatchesAny(matched []string, want map[string]struct{}) bool {
+	for _, slug := range matched {
+		for _, value := range CategoryMatchValues(slug) {
+			if _, ok := want[value]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// RecountTaxonomyForArticles is RecountTaxonomyForCategories for a set of
+// article ids, reading their categories from the article_categories index. The
+// scheduler uses it: it publishes by id and never sees the categories.
+func RecountTaxonomyForArticles(ctx context.Context, conn TaxonomyCountConn, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := conn.QueryContext(ctx,
+		"SELECT DISTINCT `category` FROM `article_categories` WHERE `article_id` IN ("+strings.Join(placeholders, ", ")+")",
+		args...,
+	)
+	if err != nil {
+		return err
+	}
+	var categories []string
+	for rows.Next() {
+		var category string
+		if err := rows.Scan(&category); err != nil {
+			rows.Close()
+			return err
+		}
+		categories = append(categories, category)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	return RecountTaxonomyForCategories(ctx, conn, categories)
 }
 
 func taxonomyParentsBySlug(ctx context.Context, conn *sql.DB) (map[string]string, error) {
