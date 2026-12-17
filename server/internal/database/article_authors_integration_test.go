@@ -141,6 +141,23 @@ func TestArticleAuthors_FailedReplaceRollsBackAndReleasesTheConnection(t *testin
 	}
 }
 
+// The batched lookup keeps the per-author lookup's rule: an author with a NULL
+// display_name fails the save rather than writing a blank byline name.
+func TestArticleAuthors_NullDisplayNameIsAnError(t *testing.T) {
+	conn := articleAuthorsTestDB(t, 1, false)
+	ctx := context.Background()
+	article := seedAuthorArticles(t, conn, 1)[0]
+	if _, err := conn.ExecContext(ctx, "INSERT INTO authors (id, display_name) VALUES (4, NULL)"); err != nil {
+		t.Fatalf("seed nameless author: %v", err)
+	}
+	if err := ReplaceArticleAuthors(ctx, conn, article, []int64{1, 4}); err == nil || !strings.Contains(err.Error(), "lookup author 4") {
+		t.Fatalf("replace with a nameless author: err = %v, want a lookup failure for 4", err)
+	}
+	if got := articleAuthorLinks(t, conn, article); len(got) != 0 {
+		t.Errorf("links after the failed replace = %v, want none", got)
+	}
+}
+
 // Link ids were MAX(id)+1 read inside the transaction, so concurrent saves read
 // the same maximum and all but one failed with a duplicate key.
 func TestArticleAuthors_ConcurrentReplacesDoNotCollideOnLinkIDs(t *testing.T) {

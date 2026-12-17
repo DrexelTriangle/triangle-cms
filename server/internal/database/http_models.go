@@ -588,19 +588,20 @@ func ReplaceArticleAuthors(ctx context.Context, conn *sql.DB, articleID int64, a
 	return replaceArticleAuthorsOnce(ctx, conn, articleID, authorIDs)
 }
 
-// ArticleWriteTxOptions is the isolation level for transactions that rewrite
-// an article's derived rows (articles_authors, article_categories) with
-// DELETE-then-INSERT.
+// articleWriteTxOptions is the isolation level for the transaction that
+// rewrites an article's byline links with DELETE-then-INSERT.
 //
 // READ COMMITTED, because under the default REPEATABLE READ the DELETE's search
 // on the articles_id index takes next-key (gap) locks, and two saves of
 // neighbouring articles then block each other's INSERT into the shared gap and
 // deadlock (Error 1213). Under READ COMMITTED InnoDB locks only the rows it
 // deletes. Replication-safe because DB1/DB2 run binlog_format=ROW.
-var ArticleWriteTxOptions = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+func articleWriteTxOptions() *sql.TxOptions {
+	return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+}
 
 func replaceArticleAuthorsOnce(ctx context.Context, conn *sql.DB, articleID int64, authorIDs []int64) error {
-	tx, err := conn.BeginTx(ctx, ArticleWriteTxOptions)
+	tx, err := conn.BeginTx(ctx, articleWriteTxOptions())
 	if err != nil {
 		return err
 	}
@@ -665,7 +666,9 @@ func replaceArticleAuthorsTx(ctx context.Context, tx *sql.Tx, articleID int64, a
 
 // authorDisplayNamesTx resolves the byline names in one query, in the order the
 // ids were given (a repeated id repeats its name, as before). An id with no
-// authors row is an error, as the per-author lookup it replaces made it.
+// authors row, or with a NULL display_name, is an error, as the per-author
+// lookup it replaces made it: that scanned into a string, which refuses NULL,
+// and a byline with a blank name is not something to write silently.
 func authorDisplayNamesTx(ctx context.Context, tx *sql.Tx, authorIDs []int64) ([]string, error) {
 	if len(authorIDs) == 0 {
 		return []string{}, nil
@@ -683,7 +686,7 @@ func authorDisplayNamesTx(ctx context.Context, tx *sql.Tx, authorIDs []int64) ([
 	if err != nil {
 		return nil, fmt.Errorf("lookup authors: %w", err)
 	}
-	byID := make(map[int64]string, len(authorIDs))
+	byID := make(map[int64]sql.NullString, len(authorIDs))
 	for rows.Next() {
 		var id int64
 		var displayName sql.NullString
@@ -691,7 +694,7 @@ func authorDisplayNamesTx(ctx context.Context, tx *sql.Tx, authorIDs []int64) ([
 			rows.Close()
 			return nil, fmt.Errorf("lookup authors: %w", err)
 		}
-		byID[id] = displayName.String
+		byID[id] = displayName
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -705,7 +708,10 @@ func authorDisplayNamesTx(ctx context.Context, tx *sql.Tx, authorIDs []int64) ([
 		if !ok {
 			return nil, fmt.Errorf("lookup author %s: %w", strconv.FormatInt(authorID, 10), sql.ErrNoRows)
 		}
-		names = append(names, name)
+		if !name.Valid {
+			return nil, fmt.Errorf("lookup author %s: display_name is NULL", strconv.FormatInt(authorID, 10))
+		}
+		names = append(names, name.String)
 	}
 	return names, nil
 }
