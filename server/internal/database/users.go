@@ -119,7 +119,10 @@ func EnsureArticleAuthorsIndex(ctx context.Context, conn *sql.DB) error {
 //
 // Checked first because MODIFY rebuilds the table; on an already-migrated
 // table this is one information_schema read.
-func EnsureArticleAuthorsAutoIncrement(ctx context.Context, conn *sql.DB) error {
+func EnsureArticleAuthorsAutoIncrement(ctx context.Context, conn interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}) error {
 	var extra string
 	err := conn.QueryRowContext(ctx, `
 		SELECT EXTRA FROM information_schema.COLUMNS

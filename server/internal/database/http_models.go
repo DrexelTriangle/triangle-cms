@@ -574,22 +574,57 @@ func IsVectorSearchUnavailableError(err error) bool {
 // saves read the same maximum and one failed with a duplicate key. Nothing
 // reads articles_authors.id, so the values themselves do not matter.
 func ReplaceArticleAuthors(ctx context.Context, conn *sql.DB, articleID int64, authorIDs []int64) error {
-	err := replaceArticleAuthorsOnce(ctx, conn, articleID, authorIDs)
+	return RunArticleWriteTx(ctx, conn, func(tx *sql.Tx) error {
+		return ReplaceArticleAuthorsTx(ctx, tx, articleID, authorIDs)
+	})
+}
+
+// ArticleWriteConn is what RunArticleWriteTx runs on: the pool (*sql.DB), or a
+// dedicated *sql.Conn when the caller holds a GET_LOCK that must outlive the
+// commit (article create holds its slug lock that way).
+type ArticleWriteConn interface {
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// RunArticleWriteTx runs fn in one articleWriteTxOptions transaction and
+// commits it, so an article write lands whole or not at all: the row, its
+// byline, its categories index and the taxonomy counts. fn must do nothing
+// outside tx, because it can run twice.
+//
+// The one retry: the ETL recreates articles_authors without AUTO_INCREMENT on
+// every reseed, and the boot migration only runs at the next start. Rather
+// than fail every byline save until then, a write that hits that (error 1364)
+// is rolled back, the migration applied (outside the transaction: DDL would
+// commit it), and fn run again.
+func RunArticleWriteTx(ctx context.Context, conn ArticleWriteConn, fn func(tx *sql.Tx) error) error {
+	err := runArticleWriteTxOnce(ctx, conn, fn)
 	if !isMissingArticleAuthorIDDefault(err) {
 		return err
 	}
-	// The ETL recreates articles_authors without AUTO_INCREMENT on every
-	// reseed, and the boot migration only runs at the next start. Rather than
-	// fail every byline save until then, apply the migration now (outside the
-	// rolled-back transaction: DDL would commit it) and retry once.
 	if ensureErr := EnsureArticleAuthorsAutoIncrement(ctx, conn); ensureErr != nil {
 		return fmt.Errorf("%w (and making articles_authors.id AUTO_INCREMENT failed: %v)", err, ensureErr)
 	}
-	return replaceArticleAuthorsOnce(ctx, conn, articleID, authorIDs)
+	return runArticleWriteTxOnce(ctx, conn, fn)
 }
 
-// articleWriteTxOptions is the isolation level for the transaction that
-// rewrites an article's byline links with DELETE-then-INSERT.
+func runArticleWriteTxOnce(ctx context.Context, conn ArticleWriteConn, fn func(tx *sql.Tx) error) error {
+	tx, err := conn.BeginTx(ctx, articleWriteTxOptions())
+	if err != nil {
+		return err
+	}
+	// Unconditional: Rollback after a successful Commit is a no-op.
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// articleWriteTxOptions is the isolation level for article write transactions,
+// which rewrite the derived rows (articles_authors, article_categories) with
+// DELETE-then-INSERT.
 //
 // READ COMMITTED, because under the default REPEATABLE READ the DELETE's search
 // on the articles_id index takes next-key (gap) locks, and two saves of
@@ -600,24 +635,10 @@ func articleWriteTxOptions() *sql.TxOptions {
 	return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 }
 
-func replaceArticleAuthorsOnce(ctx context.Context, conn *sql.DB, articleID int64, authorIDs []int64) error {
-	tx, err := conn.BeginTx(ctx, articleWriteTxOptions())
-	if err != nil {
-		return err
-	}
-	// Unconditional: Rollback after a successful Commit is a no-op. A deferred
-	// `if err != nil` here used to miss every failure inside the author loop,
-	// which declared its own err, so the transaction stayed open (holding its
-	// locks) until the request context ended.
-	defer func() { _ = tx.Rollback() }()
-
-	if err := replaceArticleAuthorsTx(ctx, tx, articleID, authorIDs); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func replaceArticleAuthorsTx(ctx context.Context, tx *sql.Tx, articleID int64, authorIDs []int64) error {
+// ReplaceArticleAuthorsTx is ReplaceArticleAuthors inside the caller's
+// transaction, for the article write paths that commit the byline together
+// with the row it belongs to.
+func ReplaceArticleAuthorsTx(ctx context.Context, tx *sql.Tx, articleID int64, authorIDs []int64) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM articles_authors WHERE articles_id = ?", articleID); err != nil {
 		return err
 	}
@@ -726,18 +747,20 @@ func isMissingArticleAuthorIDDefault(err error) bool {
 	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1364 && strings.Contains(mysqlErr.Message, "'id'")
 }
 
-func ReplaceArticleAuthorsBySlug(ctx context.Context, conn *sql.DB, slug string, authorIDs []int64) error {
+// ReplaceArticleAuthorsBySlugTx is ReplaceArticleAuthorsTx for a write that
+// addresses the article by slug. A slug that matches nothing is sql.ErrNoRows.
+func ReplaceArticleAuthorsBySlugTx(ctx context.Context, tx *sql.Tx, slug string, authorIDs []int64) error {
 	trimmedSlug := strings.TrimSpace(slug)
 	if trimmedSlug == "" {
 		return sql.ErrNoRows
 	}
 
 	var articleID int64
-	if err := conn.QueryRowContext(ctx, "SELECT `id` FROM `articles` WHERE `slug` = ?", trimmedSlug).Scan(&articleID); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT `id` FROM `articles` WHERE `slug` = ?", trimmedSlug).Scan(&articleID); err != nil {
 		return err
 	}
 
-	return ReplaceArticleAuthors(ctx, conn, articleID, authorIDs)
+	return ReplaceArticleAuthorsTx(ctx, tx, articleID, authorIDs)
 }
 
 // GetArticleContentBySlug reads just the body, for a patch that has to derive
