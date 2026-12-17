@@ -9,7 +9,9 @@ Phase 1 is static only. No server code was changed to build it.
 | [`inventory.json`](inventory.json) | Machine-readable inventory: routes, middleware, background goroutines, startup tasks, `cmd/` binaries, every query site, a table index, unreached functions. | generated |
 | [`inventory.md`](inventory.md) | The same as tables, plus one Mermaid graph per area (route → handler → DB function → table, and side effects). | generated |
 | [`state-machines.md`](state-machines.md) | Entities whose state changes: states, transitions, triggers, guards, DB writes. Phase 3 turns these into TLA+. | written by hand from the code, with file:line evidence |
-| [`findings.md`](findings.md) | Candidate cuts and optimisations with evidence, and the telemetry phase 2 should pull to confirm them. | written by hand |
+| [`findings.md`](findings.md) | Candidate cuts and optimisations with evidence, the telemetry phase 2 pulled, and a verdict for each "confirm" item (§7, §8). | written by hand |
+| [`telemetry.md`](telemetry.md) | Phase 2: read-only production data (14-day Prometheus and Loki, MariaDB `SELECT`s). Per-route counts and latency ranked by rate × p95, zero-traffic routes, table sizes, and a Loki spot-check. Every number cites its query. | collected 2026-12-17 through the fleet-readonly agent |
+| [`cuts.md`](cuts.md) | Phase 2 plan: code that can be removed (lines and files) and speed work (queries and ms saved × traffic), marked safe or "Sachin's call". | written by hand from the two files above |
 
 ## Regenerating
 
