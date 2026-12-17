@@ -237,8 +237,13 @@ func staleEmbeddingWindow(ctx context.Context, conn *sql.DB, limit int) ([]Embed
 // hashed. An editor's save that lands between the window read and this write
 // changes one of them, so the mark is skipped and the edit stays a candidate.
 // A save after the mark writes mod_date >= updated_at and re-enters the window,
-// as it would after a real re-embed. The joined row lock on articles makes the
-// check and the write atomic against a concurrent save.
+// as it would after a real re-embed. The guard is evaluated by the UPDATE's own
+// read of the articles row, in the same statement as the write.
+//
+// Known limit, shared with SaveArticleEmbedding: mod_date is written from the
+// app's clock and updated_at from the database's, at one-second precision. If
+// the app clock runs behind, an edit landing within that skew after a mark can
+// read as older than it; the article's next save puts it back in the window.
 func markEmbeddingChecked(ctx context.Context, conn *sql.DB, c unchangedEmbeddingCandidate) error {
 	_, err := conn.ExecContext(ctx, `
 		UPDATE article_embeddings AS e

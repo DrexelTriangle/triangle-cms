@@ -276,7 +276,12 @@ func TestArticleEmbeddings_StaleDetectionUsesTheHashNotJustModDate(t *testing.T)
 func TestArticleEmbeddings_NoOpSavesDoNotHideARealEdit(t *testing.T) {
 	conn := articleEmbeddingsTestDB(t)
 	ctx := context.Background()
+	// Three windows of no-op rows: more than one call's first window, and still
+	// within what three calls of staleEmbeddingMaxPages windows each can clear.
 	const window = 4
+	if staleEmbeddingMaxPages*3 < 3+1 {
+		t.Fatalf("staleEmbeddingMaxPages = %d is too small for this test's three passes", staleEmbeddingMaxPages)
+	}
 
 	edited := seedEmbeddingArticle(t, conn, "edited", "Headline", "<p>Original body</p>", "2026-01-01 12:00:00", "2026-06-01 12:00:00")
 	var noops []int64
