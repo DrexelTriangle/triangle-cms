@@ -721,7 +721,9 @@ func authorDisplayNamesTx(ctx context.Context, tx *sql.Tx, authorIDs []int64) ([
 // "Field 'id' doesn't have a default value".
 func isMissingArticleAuthorIDDefault(err error) bool {
 	var mysqlErr *mysqlDriver.MySQLError
-	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1364
+	// Only the byline link insert omits a NOT NULL `id`; matching the field keeps
+	// any other 1364 from triggering the articles_authors migration and a rerun.
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1364 && strings.Contains(mysqlErr.Message, "'id'")
 }
 
 func ReplaceArticleAuthorsBySlug(ctx context.Context, conn *sql.DB, slug string, authorIDs []int64) error {
