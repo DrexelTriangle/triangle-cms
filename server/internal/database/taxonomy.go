@@ -1430,11 +1430,39 @@ func RebuildTaxonomyArticleCountsFor(ctx context.Context, conn *sql.DB, slugs ..
 // set: create, PUT, PATCH (categories, status or date), archive, restore, and
 // the scheduler publishing it. Recounting is idempotent, unlike ±1, so a retry
 // or a write that changed nothing cannot push the number off.
+//
+// Concurrency: a COUNT followed by an UPDATE is a read-modify-write, so two
+// saves in one section could otherwise interleave and the slower one write a
+// count that misses the faster one's article. The affected site_taxonomy rows
+// are locked FOR UPDATE first (in slug order, so recounts cannot deadlock on
+// each other) and counted only once the lock is held, under READ COMMITTED,
+// so each COUNT sees every article committed before it; whichever recount
+// takes the lock last therefore writes a count that includes both articles.
+// Given a *sql.DB this runs in its own transaction; given a *sql.Tx it uses
+// that one, and the rows stay locked until the caller commits.
 func RecountTaxonomyForCategories(ctx context.Context, conn TaxonomyCountConn, categories []string) error {
 	values := normalizeCategoryList(categories)
 	if len(values) == 0 {
 		return nil
 	}
+	beginner, ok := conn.(interface {
+		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+	})
+	if !ok {
+		return recountTaxonomyForCategoryValues(ctx, conn, values)
+	}
+	tx, err := beginner.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := recountTaxonomyForCategoryValues(ctx, tx, values); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func recountTaxonomyForCategoryValues(ctx context.Context, conn TaxonomyCountConn, values []string) error {
 	want := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		want[value] = struct{}{}
@@ -1445,15 +1473,43 @@ func RecountTaxonomyForCategories(ctx context.Context, conn TaxonomyCountConn, c
 		return err
 	}
 
-	// Sorted so two concurrent recounts inside transactions update the rows in
-	// the same order and cannot deadlock on each other.
 	affected := make([]string, 0, 4)
 	for slug, matched := range matchSlugs {
 		if taxonomyRowMatchesAny(matched, want) {
 			affected = append(affected, slug)
 		}
 	}
+	if len(affected) == 0 {
+		return nil
+	}
 	slices.Sort(affected)
+
+	placeholders := make([]string, len(affected))
+	args := make([]any, len(affected))
+	for i, slug := range affected {
+		placeholders[i] = "?"
+		args[i] = slug
+	}
+	lockRows, err := conn.QueryContext(ctx,
+		"SELECT slug FROM site_taxonomy WHERE kind IN ('section', 'subsection') AND slug IN ("+
+			strings.Join(placeholders, ", ")+") ORDER BY kind, slug FOR UPDATE",
+		args...,
+	)
+	if err != nil {
+		return err
+	}
+	for lockRows.Next() {
+		var locked string
+		if err := lockRows.Scan(&locked); err != nil {
+			lockRows.Close()
+			return err
+		}
+	}
+	if err := lockRows.Err(); err != nil {
+		lockRows.Close()
+		return err
+	}
+	lockRows.Close()
 
 	for _, slug := range affected {
 		count, err := countLiveArticlesForSlugs(ctx, conn, matchSlugs[slug])
