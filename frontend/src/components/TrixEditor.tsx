@@ -26,6 +26,7 @@ import {
 } from "./trixArticleHtml";
 import { useApiFetch } from "../hooks/useApiFetch";
 import { parseEmbedUrl } from "../lib/embedUrl";
+import { readErrorMessage } from "../lib/http";
 import { findCards, findSwappable, type SwappableSpan } from "./trixCards";
 
 // Leave the caption area of an image empty until it has a real caption. Trix's
@@ -740,14 +741,7 @@ function TrixEditor({ value, onChange, apiRef, onPendingChange, onQuizStatesChan
       })
         .then(async (response) => {
           if (!response.ok) {
-            let detail = `import failed (${String(response.status)})`;
-            try {
-              const body = (await response.json()) as { error?: string };
-              if (body.error?.trim()) detail = body.error.trim();
-            } catch {
-              // Fall through to the status-code message.
-            }
-            throw new Error(detail);
+            throw new Error(await readErrorMessage(response, `import failed (${String(response.status)})`));
           }
           return (await response.json()) as { url: string };
         })

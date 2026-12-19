@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 import { Plus, Trash2, RefreshCw, Pencil, Check, X } from "lucide-react"
 import { useApiFetch } from "../hooks/useApiFetch"
+import { readErrorMessage } from "../lib/http"
 
 type DevelopingStory = {
   title: string
@@ -22,15 +23,6 @@ function normalizeStory(story: DevelopingStory | string): DevelopingStory {
 
 async function readJson<T>(res: Response): Promise<T> {
   return (await res.json()) as T
-}
-
-async function readErrorMessage(res: Response, fallback: string) {
-  try {
-    const body = await readJson<{ error?: string }>(res)
-    return body.error?.trim() || fallback
-  } catch {
-    return fallback
-  }
 }
 
 function DevelopingStoriesView() {

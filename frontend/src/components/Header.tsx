@@ -1,5 +1,6 @@
 import { useNavigate } from "react-router-dom"
 import { useSessionAuth } from "../auth/sessionAuthContext"
+import { initials } from "../lib/text"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import {
   DropdownMenu,
@@ -14,7 +15,6 @@ export default function Header() {
   const navigate = useNavigate()
   const { user, logout } = useSessionAuth()
   const displayName = String(user?.name ?? user?.email ?? "Editor")
-  const initials = displayName.split(" ").map((part) => part[0] ?? "").join("").slice(0, 2).toUpperCase()
   const displayRole = user?.role ? user.role.charAt(0).toUpperCase() + user.role.slice(1) : "Editor"
 
   return (
@@ -27,7 +27,7 @@ export default function Header() {
               className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-muted transition-colors focus:outline-none"
             >
               <Avatar className="h-8 w-8">
-                <AvatarFallback>{initials || "ED"}</AvatarFallback>
+                <AvatarFallback>{initials(displayName)}</AvatarFallback>
               </Avatar>
               <div className="hidden md:block text-left">
                 <p className="text-sm font-semibold leading-none">{displayName}</p>

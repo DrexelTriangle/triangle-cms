@@ -4,6 +4,7 @@ import { useApiFetch } from "../hooks/useApiFetch"
 import { useCurrentUserRole } from "../hooks/useCurrentUserRole"
 import { copyText } from "../lib/clipboard"
 import { srcSetFor, type ImageVariant } from "../lib/imageVariants"
+import { readErrorMessage } from "../lib/http"
 
 type MediaItem = {
   id: number
@@ -54,15 +55,6 @@ function formatBytes(bytes?: number) {
   return `${value < 10 && unit > 0 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
 }
 
-async function errorMessage(response: Response, fallback: string) {
-  try {
-    const body = (await response.json()) as { error?: string }
-    return body.error?.trim() || fallback
-  } catch {
-    return fallback
-  }
-}
-
 function MediaView() {
   const apiFetch = useApiFetch()
   const { isAdmin } = useCurrentUserRole()
@@ -102,7 +94,7 @@ function MediaView() {
       if (galleryOnly) params.set("in_gallery", "true")
 
       const response = await apiFetch(`/v1/media?${params.toString()}`, { signal })
-      if (!response.ok) throw new Error(await errorMessage(response, `Could not load media (${response.status})`))
+      if (!response.ok) throw new Error(await readErrorMessage(response, `Could not load media (${response.status})`))
       return (await response.json()) as MediaResponse
     },
     [apiFetch, search, galleryOnly],
@@ -177,7 +169,7 @@ function MediaView() {
       try {
         const response = await apiFetch("/v1/media", { method: "POST", body })
         if (!response.ok) {
-          failures.push(`${file.name}: ${await errorMessage(response, `failed (${response.status})`)}`)
+          failures.push(`${file.name}: ${await readErrorMessage(response, `failed (${response.status})`)}`)
           continue
         }
         const created = (await response.json()) as { id: number; path: string; url: string; content_type?: string; size?: number; width?: number; height?: number }
@@ -215,7 +207,7 @@ function MediaView() {
     try {
       const response = await apiFetch(`/v1/media/${String(item.id)}`, { method: "DELETE" })
       if (!response.ok) {
-        setError(await errorMessage(response, `Delete failed (${response.status})`))
+        setError(await readErrorMessage(response, `Delete failed (${response.status})`))
         return
       }
       setMediaItems((current) => current.filter((candidate) => candidate.id !== item.id))
@@ -238,7 +230,7 @@ function MediaView() {
         body: JSON.stringify(patch),
       })
       if (!response.ok) {
-        setError(await errorMessage(response, `Save failed (${response.status})`))
+        setError(await readErrorMessage(response, `Save failed (${response.status})`))
         return
       }
       const updated = (await response.json()) as MediaItem

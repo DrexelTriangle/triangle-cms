@@ -2,6 +2,8 @@ import { Check, Clipboard, Mail, MessageSquare, Trash2, X } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { useApiFetch } from "../hooks/useApiFetch"
 import { useCurrentUserRole } from "../hooks/useCurrentUserRole"
+import { formatDateTime } from "../lib/dates"
+import { readErrorMessage } from "../lib/http"
 
 type ClassifiedStatus = "pending" | "approved" | "rejected"
 type StatusFilter = "all" | ClassifiedStatus
@@ -34,19 +36,6 @@ const STATUS_STYLES: Record<ClassifiedStatus, string> = {
   rejected: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
 }
 
-function formatDate(value?: string) {
-  if (!value) return "—"
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return "—"
-  return parsed.toLocaleString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  })
-}
-
 function formatEndDate(value: string) {
   if (!value) return "No end date"
   const parsed = new Date(`${value}T00:00:00`)
@@ -60,15 +49,6 @@ function isExpired(value: string) {
   if (!value) return false
   const parsed = new Date(`${value}T23:59:59`)
   return !Number.isNaN(parsed.getTime()) && parsed.getTime() < Date.now()
-}
-
-async function readErrorMessage(res: Response, fallback: string) {
-  try {
-    const body = await res.json() as { error?: string }
-    return body.error?.trim() || fallback
-  } catch {
-    return fallback
-  }
 }
 
 export default function ClassifiedsView() {
@@ -203,7 +183,7 @@ export default function ClassifiedsView() {
                     {isExpired(item.end_date) ? `Expired ${formatEndDate(item.end_date)}` : `Runs until ${formatEndDate(item.end_date)}`}
                   </span>
                 </div>
-                <span className="text-xs text-muted-foreground">Submitted {formatDate(item.created_at)}</span>
+                <span className="text-xs text-muted-foreground">Submitted {formatDateTime(item.created_at)}</span>
               </div>
 
               <p className="text-sm text-foreground whitespace-pre-wrap">{item.message}</p>
@@ -227,7 +207,7 @@ export default function ClassifiedsView() {
                   {item.decided_by && (
                     <span className="inline-flex items-center gap-1.5">
                       {item.decided_via === "slack" && <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />}
-                      {item.status} by {item.decided_by} {formatDate(item.decided_at)}
+                      {item.status} by {item.decided_by} {formatDateTime(item.decided_at)}
                     </span>
                   )}
                 </div>

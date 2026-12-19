@@ -3,6 +3,9 @@ import { Check, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, ExternalLi
 import { Link } from "react-router-dom"
 import { publicSiteUrl } from "../auth/urls"
 import { useApiFetch } from "../hooks/useApiFetch"
+import { formatDateTime } from "../lib/dates"
+import { readErrorMessage } from "../lib/http"
+import { initials } from "../lib/text"
 
 type CommentStatus = "pending" | "approved" | "spam" | "trash"
 type StatusFilter = "all" | CommentStatus
@@ -45,37 +48,6 @@ const STATUS_STYLES: Record<CommentStatus, string> = {
   approved: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300",
   spam: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
   trash: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
-}
-
-function formatDate(value?: string) {
-  if (!value) return "-"
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return "-"
-  return parsed.toLocaleString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  })
-}
-
-function initials(name: string) {
-  const letters = name
-    .trim()
-    .split(/\s+/)
-    .map((part) => part[0])
-    .join("")
-  return (letters || "?").slice(0, 2).toUpperCase()
-}
-
-async function readErrorMessage(response: Response, fallback: string) {
-  try {
-    const body = await response.json() as { error?: string }
-    return body.error ?? fallback
-  } catch {
-    return fallback
-  }
 }
 
 function sanitizeCommentHtml(raw: string) {
@@ -489,7 +461,7 @@ export default function CommentsView() {
                         ) : (
                           <span className="font-medium text-muted-foreground">Unmapped article</span>
                         )}
-                        <span>{formatDate(comment.created_at_gmt ?? comment.created_at)}</span>
+                        <span>{formatDateTime(comment.created_at_gmt ?? comment.created_at)}</span>
                         {publicPath ? (
                           <a className="inline-flex items-center gap-1 hover:text-primary" href={publicPath} rel="noreferrer" target="_blank">
                             View

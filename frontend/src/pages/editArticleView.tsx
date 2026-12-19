@@ -10,18 +10,12 @@ import MediaPicker from "../components/MediaPicker"
 import { copyText } from "../lib/clipboard"
 import { srcSetFor, type ImageVariant } from "../lib/imageVariants"
 import { DateTimeField } from "../components/ui/datetime-field"
+import { formatDateTime, isFutureDate, isoToLocalInput, localInputToISO } from "../lib/dates"
+import { readErrorMessage } from "../lib/http"
+import { slugify } from "../lib/text"
 
 // Lazy-loaded so the heavy yoastseo bundle only loads when editing an article.
 const SeoAnalysis = lazy(() => import("../components/SeoAnalysis"))
-
-async function readErrorMessage(response: Response, fallback: string) {
-  try {
-    const body = await response.json() as { error?: string }
-    return body.error?.trim() || fallback
-  } catch {
-    return fallback
-  }
-}
 
 // A 422 on autosave is the server refusing this content (a draft quiz in a live
 // article, say), not a failed request, so the reason is shown to the editor.
@@ -141,16 +135,6 @@ const isValidCanonicalUrl = (value: string): boolean => {
   return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.host !== ""
 }
 
-// Mirrors db.CanonicalizeSlug on the server: lowercase, every run of
-// non-alphanumerics collapsed to a single dash, no leading or trailing dash.
-// Anything else is rejected as non-canonical by the API.
-const slugify = (value: string): string =>
-  value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-
 const parseSEOTags = (value: string): string[] => {
   const seen = new Set<string>()
   return value
@@ -214,39 +198,6 @@ const addSEOTags = (existing: string[], raw: string): string[] => {
     return true
   })
   return added.length > 0 ? [...existing, ...added] : existing
-}
-
-const toLocalInput = (value?: string): string => {
-  if (!value) return ""
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ""
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-const localInputToISO = (value: string): string => {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ""
-  return date.toISOString()
-}
-
-const isFutureDate = (value: string): boolean => {
-  if (!value) return false
-  const timestamp = new Date(value).getTime()
-  return !Number.isNaN(timestamp) && timestamp > Date.now()
-}
-
-const formatPublishDate = (value: string): string => {
-  if (!value) return ""
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ""
-  return date.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  })
 }
 
 const PUBLISH_TIMING_OPTIONS: Array<{ value: PublishTiming; label: string; blurb: string }> = [
@@ -465,7 +416,7 @@ function EditArticleView() {
           setMetaDescription(payload.seo?.meta_description ?? payload.excerpt ?? "")
           setContent(payload.content ?? "")
           const payloadStatus = (payload.status ?? "draft").toLowerCase()
-          const localPublishedAt = toLocalInput(payload.published_date)
+          const localPublishedAt = isoToLocalInput(payload.published_date)
           const loadedTiming: PublishTiming = payloadStatus === "scheduled" || isFutureDate(localPublishedAt)
             ? "schedule"
             : payloadStatus === "published"
@@ -1136,7 +1087,7 @@ function EditArticleView() {
     if (publishTiming !== "schedule") return "Publishes immediately."
     if (!publishedAt) return "Choose when this should go live."
     return publishDateInFuture
-      ? `Goes on the site ${formatPublishDate(publishedAt)}.`
+      ? `Goes on the site ${formatDateTime(publishedAt)}.`
       : "Choose a future date, or use Publish now."
   })()
   const publishActionLabel = publishTiming === "schedule" ? "Schedule" : publishTiming === "now" ? "Publish" : "Save Draft"

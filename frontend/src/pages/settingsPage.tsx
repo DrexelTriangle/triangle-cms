@@ -7,6 +7,8 @@ import { useApiFetch } from "../hooks/useApiFetch"
 import { useCurrentUserRole } from "../hooks/useCurrentUserRole"
 import { Link, useNavigate } from "react-router-dom"
 import { useSessionAuth } from "../auth/sessionAuthContext"
+import { readErrorMessage } from "../lib/http"
+import { initials } from "../lib/text"
 
 type IndexStatus = {
   running: boolean
@@ -98,15 +100,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   )
 }
 
-async function readErrorMessage(res: Response, fallback: string) {
-  try {
-    const body = await res.json() as { error?: string }
-    return body.error?.trim() || fallback
-  } catch {
-    return fallback
-  }
-}
-
 export default function SettingsPage() {
   const { user, logout } = useSessionAuth()
   const { isAdmin } = useCurrentUserRole()
@@ -116,7 +109,6 @@ export default function SettingsPage() {
   const email = user?.email ?? "—"
   const username = user?.email ?? "—"
   const groups: string[] = []
-  const initials = name.split(" ").map((n: string) => n[0]).join("").slice(0, 2).toUpperCase()
   const [siteTitle, setSiteTitle] = useState("")
   const [siteTitleDraft, setSiteTitleDraft] = useState("")
   const [siteTitleSaving, setSiteTitleSaving] = useState(false)
@@ -501,7 +493,7 @@ export default function SettingsPage() {
       <div className="rounded-xl border border-border bg-card p-6 flex flex-col gap-6">
         <div className="flex items-center gap-4">
           <div className="w-16 h-16 rounded-full bg-primary flex items-center justify-center text-white text-xl font-bold shrink-0">
-            {initials}
+            {initials(name)}
           </div>
           <div>
             <p className="text-base font-semibold text-foreground">{name}</p>

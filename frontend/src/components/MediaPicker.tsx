@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { ImageOff, Music, Pencil, Search, Upload, X } from "lucide-react"
 import { useApiFetch } from "../hooks/useApiFetch"
 import { srcSetFor, type ImageVariant } from "../lib/imageVariants"
+import { readErrorMessage } from "../lib/http"
 
 export type MediaPickerItem = {
   id: number
@@ -46,15 +47,6 @@ const isAudio = (item: MediaPickerItem) => item.mime_type?.startsWith("audio/") 
 // How far ahead of the sentinel to start fetching, so the next page is usually
 // already in place by the time the author scrolls to the bottom of the grid.
 const LOAD_MORE_MARGIN = "400px"
-
-async function errorMessage(response: Response, fallback: string) {
-  try {
-    const body = (await response.json()) as { error?: string }
-    return body.error?.trim() || fallback
-  } catch {
-    return fallback
-  }
-}
 
 /**
  * Modal for choosing an image from the media library, plus an upload shortcut
@@ -121,7 +113,7 @@ function MediaPicker({ onSelect, onClose, title = "Insert image", onUseUrl, init
         const response = await apiFetch(`/v1/media/gallery?${params.toString()}`, {
           signal: controller.signal,
         })
-        if (!response.ok) throw new Error(await errorMessage(response, `Could not load media (${response.status})`))
+        if (!response.ok) throw new Error(await readErrorMessage(response, `Could not load media (${response.status})`))
         const payload = (await response.json()) as GalleryResponse
         if (controller.signal.aborted) return
         const page = payload.media ?? []
@@ -178,7 +170,7 @@ function MediaPicker({ onSelect, onClose, title = "Insert image", onUseUrl, init
         body.append("file", file)
         const response = await apiFetch("/v1/media", { method: "POST", body })
         if (!response.ok) {
-          setError(await errorMessage(response, `Upload failed (${response.status})`))
+          setError(await readErrorMessage(response, `Upload failed (${response.status})`))
           return
         }
         const created = (await response.json()) as {
@@ -401,7 +393,7 @@ function AltTextField({ item, onSaved }: AltTextFieldProps) {
         body: JSON.stringify({ alt_text: next }),
       })
       if (!response.ok) {
-        setError(await errorMessage(response, `Save failed (${response.status})`))
+        setError(await readErrorMessage(response, `Save failed (${response.status})`))
         return
       }
       onSaved(item.id, next)
