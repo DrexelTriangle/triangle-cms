@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func installTestPurger(t *testing.T) (*purgeRecorder, func()) {
 	const delay = 20 * time.Millisecond
 	p, err := cdnpurge.New(cdnpurge.Config{
 		ZoneID: "z", APIToken: "t", SiteURL: "https://www.thetriangle.org",
-		Endpoint: srv.URL, Delay: delay, NoWarm: true,
+		Endpoint: srv.URL, Delay: delay, NoWarm: true, NoHold: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -162,6 +163,40 @@ func TestCDNPurge_PatchPurgesOldAndNewSurface(t *testing.T) {
 		"https://www.thetriangle.org/news",
 		"https://www.thetriangle.org/sports",
 		"https://www.thetriangle.org/wp-content/uploads/2026/11/lead.jpg",
+	}
+	if got := rec.got(); !slices.Equal(got, want) {
+		t.Fatalf("purged\n  %v\nwant\n  %v", got, want)
+	}
+}
+
+// Section pages are cached for a week and link to their children, so renaming a
+// subsection has to evict them all, including the address it just left.
+func TestCDNPurge_TaxonomyRenamePurgesSectionPages(t *testing.T) {
+	conn := articlePatchTestDB(t)
+	seedPurgeTaxonomy(t, conn)
+	// A row still counted as in use cannot be renamed.
+	if _, err := conn.Exec("UPDATE site_taxonomy SET article_count = 0 WHERE slug = 'campus'"); err != nil {
+		t.Fatal(err)
+	}
+	rec, waitFlush := installTestPurger(t)
+
+	req := httptest.NewRequest(http.MethodPut, "/v1/taxonomy/subsection/campus",
+		strings.NewReader(`{"slug":"campus-life","canonical_title":"Campus Life","parent_slug":"news"}`))
+	req.SetPathValue("type", "subsection")
+	req.SetPathValue("slug", "campus")
+	w := httptest.NewRecorder()
+	PutTaxonomyItem(conn).ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("put status = %d: %s", w.Code, w.Body.String())
+	}
+	waitFlush()
+
+	want := []string{
+		"https://www.thetriangle.org/campus",
+		"https://www.thetriangle.org/campus-life",
+		"https://www.thetriangle.org/news",
+		"https://www.thetriangle.org/opinion",
+		"https://www.thetriangle.org/sports",
 	}
 	if got := rec.got(); !slices.Equal(got, want) {
 		t.Fatalf("purged\n  %v\nwant\n  %v", got, want)

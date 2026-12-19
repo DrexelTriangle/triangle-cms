@@ -88,7 +88,8 @@ func newTestPurger(t *testing.T, f *fakeCloudflare, before func()) *Purger {
 	p, err := New(Config{
 		ZoneID: "zone-1", APIToken: "tok", SiteURL: "https://www.thetriangle.org",
 		Endpoint: f.server.URL, Delay: 10 * time.Millisecond, BeforeFlush: before,
-		NoWarm: true, // warm_test.go covers warming; never reach the real site
+		// warm_test.go and hold_test.go cover these; never reach the real site.
+		NoWarm: true, NoHold: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +285,7 @@ func TestShutdownDrainDoesNotRequeue(t *testing.T) {
 	f.status = []int{http.StatusBadGateway, http.StatusBadGateway}
 	p := newTestPurger(t, f, nil)
 	p.Enqueue("/article/a")
-	p.drainOnShutdown()
+	p.drainOnShutdown(false)
 	if n := p.pendingCount(); n != 0 {
 		t.Fatalf("pending = %d after the final drain; nothing would ever send it", n)
 	}

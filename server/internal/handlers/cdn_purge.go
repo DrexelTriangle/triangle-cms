@@ -79,14 +79,41 @@ func purgeHomepage() {
 // purgeSiteChrome is for writes that change what every page wraps its content
 // in: the footer menu and the site title. Scalene caches article pages at the
 // edge for up to 30 days, so without this they would keep the old footer for a
-// month; "/article/" goes as a prefix and evicts every article at once. Section,
-// author and other pages expire within minutes and are left to do so.
+// month; "/article/" goes as a prefix and evicts every article at once, and
+// "/author/" every author page. Section pages sit at the root, so each is named.
 //
-// It costs a re-render of each article as it is next read, which is why it is
-// kept to these two rare admin edits.
-func purgeSiteChrome() {
+// It costs a re-render of each page as it is next read, which is why it is kept
+// to these two rare admin edits.
+func purgeSiteChrome(conn *sql.DB) {
 	invalidateHomepageCaches()
-	currentCDNPurger().Enqueue("/", "/article/")
+	currentCDNPurger().Enqueue("/", "/article/", "/author/")
+	purgeSectionPages(conn)
+}
+
+// purgeSectionPages evicts every section and subsection page, plus any slugs
+// given: the old address of a page that was just renamed or deleted is no longer
+// in the taxonomy. Scalene caches these pages for a week, and each shows its own
+// title and links to its children, so an edit to one row can change several.
+func purgeSectionPages(conn *sql.DB, slugs ...string) {
+	purger := currentCDNPurger()
+	if !purger.Enabled() {
+		return
+	}
+	// Own deadline: the write has committed, so the purge must not be cancelled
+	// by the editor closing the tab.
+	ctx, cancel := context.WithTimeout(context.Background(), homepageLoadTimeout)
+	defer cancel()
+	pages, err := db.SectionPageSlugs(ctx, conn)
+	if err != nil {
+		slog.Error("cdn purge: listing section pages failed; they may stay stale for up to a week", "error", err)
+	}
+	var paths []string
+	for _, s := range append(pages, slugs...) {
+		if s = strings.TrimSpace(s); s != "" {
+			paths = append(paths, "/"+s)
+		}
+	}
+	purger.Enqueue(paths...)
 }
 
 // emergencyPurgeCooldown spaces site-wide purges. Each one sends every reader's
