@@ -191,12 +191,7 @@ const (
 	slackRejectionBadDigest    = "signature_mismatch"
 )
 
-// verifySlackRequest checks Slack's request signature.
-func verifySlackRequest(secret, timestamp, body, signature string, now time.Time) bool {
-	return slackVerificationFailure(secret, timestamp, body, signature, now) == ""
-}
-
-// slackVerificationFailure returns "" when the request verifies, otherwise the
+// slackVerificationFailure checks Slack's request signature. It returns "" when the request verifies, otherwise the
 // reason it did not. It is a pure function so the signing rules can be tested
 // without standing up an HTTP server.
 func slackVerificationFailure(secret, timestamp, body, signature string, now time.Time) string {

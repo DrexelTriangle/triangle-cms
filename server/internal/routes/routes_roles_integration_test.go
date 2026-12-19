@@ -58,7 +58,7 @@ func serveAs(mux *http.ServeMux, method, path, sid string) int {
 // answers 401 before its handler, so a nil conn is safe.
 func TestRegister_AuthorAndDevelopingStoryWritesRequireAuth(t *testing.T) {
 	mux := http.NewServeMux()
-	Register(mux, nil, testVerifier(), auth.OIDCConfig{}, nil, nil, nil, nil, "", nil)
+	Register(mux, nil, testVerifier(), auth.OIDCConfig{}, nil, nil, nil, nil, "")
 
 	for _, tt := range append(editorRoutes, adminOnlyAuthorRoutes...) {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
@@ -137,7 +137,7 @@ func TestRegister_AuthorAndDevelopingStoryRoleGates(t *testing.T) {
 	unknown := newSession("viewer")
 
 	mux := http.NewServeMux()
-	Register(mux, conn, testVerifier(), auth.OIDCConfig{}, nil, nil, nil, nil, "", nil)
+	Register(mux, conn, testVerifier(), auth.OIDCConfig{}, nil, nil, nil, nil, "")
 
 	for _, tt := range editorRoutes {
 		name := tt.method + " " + tt.path

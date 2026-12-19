@@ -406,14 +406,6 @@ func MediaPathInUse(ctx context.Context, conn *sql.DB, relPath string) (bool, er
 // for long stretches; reporting per entry walked keeps the count moving.
 const progressInterval = 500
 
-// IndexMediaRoot walks the uploads tree under root and inserts a library row for
-// every asset not already recorded, so the migrated CephFS corpus shows up
-// without a separate migration step. It is idempotent: existing paths are
-// counted as skipped and left untouched, preserving any alt text already set.
-func IndexMediaRoot(ctx context.Context, conn *sql.DB, root, uploadsSubdir string) (models.MediaIndexResponse, error) {
-	return IndexMediaRootWithProgress(ctx, conn, root, uploadsSubdir, nil)
-}
-
 // isAdoptableAudio opens an .mp3 found on disk and applies the same check the
 // upload path does. Images are adopted on extension alone because opening every
 // file in the migrated corpus is too slow; audio files are few, and the
@@ -433,7 +425,12 @@ func isAdoptableAudio(absPath string) bool {
 	return http.DetectContentType(head) == "audio/mpeg" || mediatype.IsMPEGAudioFrameHeader(head)
 }
 
-// IndexMediaRootWithProgress is IndexMediaRoot with periodic progress reporting.
+// IndexMediaRootWithProgress walks the uploads tree under root and inserts a
+// library row for every asset not already recorded, so the migrated CephFS
+// corpus shows up without a separate migration step. It is idempotent: existing
+// paths are counted as skipped and left untouched, preserving any alt text
+// already set.
+//
 // onProgress (may be nil) is called from the walking goroutine every
 // progressInterval entries and once at the end, so it must not block.
 func IndexMediaRootWithProgress(

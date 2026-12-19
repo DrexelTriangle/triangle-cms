@@ -77,9 +77,6 @@ func TestExpandYoastTitleOnProductionTemplates(t *testing.T) {
 			if got != testCase.want {
 				t.Errorf("ExpandYoastTitle(%q) = %q, want %q", testCase.template, got, testCase.want)
 			}
-			if HasYoastVariables(got) {
-				t.Errorf("ExpandYoastTitle(%q) left a variable behind: %q", testCase.template, got)
-			}
 		})
 	}
 }
@@ -118,14 +115,5 @@ func TestIsRedundantSEOTitleMatchesWhatTheSiteRendersAnyway(t *testing.T) {
 		if isRedundantSEOTitle(value, title, siteTitle) {
 			t.Errorf("%q is an editor's own title, expected it to be kept", value)
 		}
-	}
-}
-
-func TestHasYoastVariables(t *testing.T) {
-	if !HasYoastVariables("%%title%% %%page%%") {
-		t.Error("a template should be detected")
-	}
-	if HasYoastVariables("A 100%% real headline about 50% off") {
-		t.Error("percent signs that are not a variable should not match")
 	}
 }
