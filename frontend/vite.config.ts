@@ -28,17 +28,15 @@ export default defineConfig({
         // there to exploit.
         manualChunks: {
           react: ["react", "react-dom", "react-router-dom"],
-          // Radix and the two icon sets: large, stable, and pulled in by nearly
+          // Radix and the icon set: large, stable, and pulled in by nearly
           // every route, so they belong in neither the app chunk nor a route's.
           ui: [
             "@radix-ui/react-avatar",
-            "@radix-ui/react-checkbox",
             "@radix-ui/react-dropdown-menu",
             "@radix-ui/react-label",
             "@radix-ui/react-popover",
             "@radix-ui/react-separator",
             "@radix-ui/react-slot",
-            "@phosphor-icons/react",
             "lucide-react",
           ],
         },

@@ -105,7 +105,7 @@ func TestIndexMediaRoot_SkipsDerivativesAndRepeats(t *testing.T) {
 	writeFile(t, root, "wp-content/uploads/2020/11/notes.txt")    // not an image
 	writeFile(t, root, "wp-content/uploads/2020/11/sizes-1x.png") // not a WxH suffix
 
-	report, err := IndexMediaRoot(ctx, conn, root, "wp-content/uploads")
+	report, err := IndexMediaRootWithProgress(ctx, conn, root, "wp-content/uploads", nil)
 	if err != nil {
 		t.Fatalf("index: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestIndexMediaRoot_SkipsDerivativesAndRepeats(t *testing.T) {
 		t.Fatalf("set alt text: %v", err)
 	}
 
-	second, err := IndexMediaRoot(ctx, conn, root, "wp-content/uploads")
+	second, err := IndexMediaRootWithProgress(ctx, conn, root, "wp-content/uploads", nil)
 	if err != nil {
 		t.Fatalf("reindex: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestIndexMediaRoot_SkipsDotfiles(t *testing.T) {
 	writeFile(t, root, "wp-content/uploads/2026/07/.upload-9f2c1a.jpg") // abandoned temp
 	writeFile(t, root, "wp-content/uploads/2026/07/.hidden/buried.jpg") // hidden subtree
 
-	report, err := IndexMediaRoot(ctx, conn, root, "wp-content/uploads")
+	report, err := IndexMediaRootWithProgress(ctx, conn, root, "wp-content/uploads", nil)
 	if err != nil {
 		t.Fatalf("index: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestIndexMediaRoot_SkipsDotfiles(t *testing.T) {
 
 func TestIndexMediaRoot_MissingRootIsNotAnError(t *testing.T) {
 	conn := mediaTestDB(t)
-	report, err := IndexMediaRoot(context.Background(), conn, filepath.Join(t.TempDir(), "absent"), "wp-content/uploads")
+	report, err := IndexMediaRootWithProgress(context.Background(), conn, filepath.Join(t.TempDir(), "absent"), "wp-content/uploads", nil)
 	if err != nil {
 		t.Fatalf("expected a missing tree to be tolerated, got %v", err)
 	}

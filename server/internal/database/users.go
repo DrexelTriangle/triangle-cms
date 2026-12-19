@@ -342,13 +342,3 @@ func UpdateUserRole(ctx context.Context, conn *sql.DB, id int64, role models.Rol
 	_, err := conn.ExecContext(ctx, "UPDATE cms_users SET role = ? WHERE id = ?", role, id)
 	return err
 }
-
-func ArticleHasAuthor(ctx context.Context, conn *sql.DB, articleSlug string, authorID int64) (bool, error) {
-	var count int
-	err := conn.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM articles_authors aa
-		JOIN articles a ON a.id = aa.articles_id
-		WHERE a.slug = ? AND aa.author_id = ?
-	`, articleSlug, authorID).Scan(&count)
-	return count > 0, err
-}

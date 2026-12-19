@@ -127,7 +127,17 @@ describe("embeds in the editor", () => {
     await user.click(screen.getByTitle(/embed a link/i))
     await user.type(screen.getByLabelText(/link to embed/i), "https://vimeo.com/123")
     await user.click(screen.getByRole("button", { name: /^insert$/i }))
-    expect(await screen.findByText(/youtube, soundcloud, spotify, tiktok or instagram/i)).toBeInTheDocument()
+    expect(await screen.findByText(/youtube, soundcloud, spotify or tiktok/i)).toBeInTheDocument()
+  })
+
+  it("refuses an Instagram link", async () => {
+    const user = userEvent.setup()
+    const { onChange } = await renderEditor()
+    await user.click(screen.getByTitle(/embed a link/i))
+    await user.type(screen.getByLabelText(/link to embed/i), "https://www.instagram.com/p/Cabc123_-x/")
+    await user.click(screen.getByRole("button", { name: /^insert$/i }))
+    expect(await screen.findByText(/youtube, soundcloud, spotify or tiktok/i)).toBeInTheDocument()
+    expect(onChange.mock.calls.flat().join("")).not.toContain("[instagram")
   })
 
   it("refuses a dropped .wav", async () => {

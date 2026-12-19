@@ -109,7 +109,7 @@ const isOwnMediaUrl = (url: string): boolean => {
 };
 
 const ACCEPTED_HOSTS_MESSAGE =
-  "That link is not supported. Paste a link from YouTube, SoundCloud, Spotify, TikTok or Instagram.";
+  "That link is not supported. Paste a link from YouTube, SoundCloud, Spotify or TikTok.";
 const SHORT_LINK_MESSAGE =
   "That is a short link. Open the link in a browser and paste the full URL.";
 const FILE_TYPE_MESSAGE = "Only images and MP3 audio can be added to an article.";
@@ -923,48 +923,16 @@ function TrixEditor({ value, onChange, apiRef, onPendingChange, onQuizStatesChan
   }, []);
 
   // Returns an error message, or null after a successful insert.
-  // Instagram renders in Scalene's own holder, which needs the post's images
-  // on our media origin. The server copies them before the card goes in, so
-  // a failed import leaves nothing half-done in the article.
-  const importInstagram = async (url: string): Promise<{ media?: string[]; error?: string }> => {
-    try {
-      const response = await fetch(`${apiBaseUrl()}/v1/embeds/instagram`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url }),
-      });
-      if (!response.ok) {
-        let detail = `import failed (${String(response.status)})`;
-        try {
-          const body = (await response.json()) as { error?: string };
-          if (body.error?.trim()) detail = body.error.trim();
-        } catch {
-          // Fall through to the status-code message.
-        }
-        return { error: `Could not import the post's images: ${detail}` };
-      }
-      const body = (await response.json()) as { media?: string[] };
-      return { media: body.media ?? [] };
-    } catch (err: unknown) {
-      return { error: `Could not import the post's images: ${err instanceof Error ? err.message : "network error"}` };
-    }
-  };
-
   const insertEmbed = useCallback(
-    async (input: string): Promise<string | null> => {
+    (input: string): string | null => {
       const parsed = parseEmbedUrl(input);
       if (!parsed.ok) return parsed.reason === "short-link" ? SHORT_LINK_MESSAGE : ACCEPTED_HOSTS_MESSAGE;
+      // The parser shared with Scalene still knows Instagram, for shortcodes
+      // already in articles. New ones are not offered.
+      if (parsed.embed.provider === "instagram") return ACCEPTED_HOSTS_MESSAGE;
       const editor = editorRef.current;
       const Trix = window.Trix;
       if (!editor || !Trix) return "The editor is not ready.";
-
-      let media: string[] | undefined;
-      if (parsed.embed.provider === "instagram") {
-        const imported = await importInstagram(parsed.embed.url);
-        if (imported.error) return imported.error;
-        media = imported.media;
-      }
 
       editor.focus();
       if (savedRangeRef.current) {
@@ -980,7 +948,6 @@ function TrixEditor({ value, onChange, apiRef, onPendingChange, onQuizStatesChan
           contentType: EMBED_CONTENT_TYPE,
           embedProvider: provider,
           embedUrl: url,
-          ...(media?.length ? { embedMedia: media } : {}),
           content: buildEmbedCardHtml(provider, url),
         } as TrixAttachmentAttributes),
       );
@@ -2281,7 +2248,7 @@ function TrixEditor({ value, onChange, apiRef, onPendingChange, onQuizStatesChan
               type="button"
               className="trix-button trix-button--icon-embed"
               onClick={openEmbed}
-              title="Embed a link (YouTube, SoundCloud, Spotify, TikTok, Instagram)"
+              title="Embed a link (YouTube, SoundCloud, Spotify, TikTok)"
               tabIndex={-1}
             >
               <svg className="trix-icon" aria-hidden="true">
@@ -2562,8 +2529,8 @@ function AltTextDialog({ alt, onSave, onCancel }: AltTextDialogProps) {
 }
 
 type EmbedDialogProps = {
-  // Resolves to an error message, or null once the embed is in the article.
-  onInsert: (url: string) => Promise<string | null>;
+  // Returns an error message, or null once the embed is in the article.
+  onInsert: (url: string) => string | null;
   onClose: () => void;
 };
 
@@ -2572,21 +2539,15 @@ type EmbedDialogProps = {
 function EmbedDialog({ onInsert, onClose }: EmbedDialogProps) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
-  // True while an Instagram import runs on the server; the dialog waits.
-  const [busy, setBusy] = useState(false);
   const inputId = useId();
 
   const submit = () => {
-    if (busy) return;
-    setBusy(true);
-    void onInsert(draft).then((message) => {
-      setBusy(false);
-      if (message) {
-        setError(message);
-        return;
-      }
-      onClose();
-    });
+    const message = onInsert(draft);
+    if (message) {
+      setError(message);
+      return;
+    }
+    onClose();
   };
 
   return (
@@ -2635,11 +2596,10 @@ function EmbedDialog({ onInsert, onClose }: EmbedDialogProps) {
           </button>
           <button
             className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
-            disabled={busy}
             onClick={submit}
             type="button"
           >
-            {busy ? "Importing..." : "Insert"}
+            Insert
           </button>
         </div>
       </div>
