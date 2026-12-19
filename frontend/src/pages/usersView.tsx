@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react"
 import { Search, ShieldCheck, Shield } from "lucide-react"
 import { useApiFetch } from "../hooks/useApiFetch"
+import { readErrorMessage } from "../lib/http"
+import { initials } from "../lib/text"
 
 const ROLES = ["admin", "editor"] as const
 type Role = typeof ROLES[number]
@@ -21,19 +23,6 @@ const ROLE_STYLES: Record<Role, string> = {
 function RoleIcon({ role }: { role: Role }) {
   if (role === "admin") return <ShieldCheck className="w-3 h-3" />
   return <Shield className="w-3 h-3" />
-}
-
-function initials(name: string) {
-  return name.split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase()
-}
-
-async function readErrorMessage(response: Response, fallback: string) {
-  try {
-    const body = await response.json() as { error?: string }
-    return body.error?.trim() || fallback
-  } catch {
-    return fallback
-  }
 }
 
 const AVATAR_COLORS = [

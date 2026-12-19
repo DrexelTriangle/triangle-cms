@@ -6,6 +6,7 @@ import TemplateDialog from "../components/newsletter/TemplateDialog"
 import { useNewsletterApi } from "../lib/newsletter/api"
 import { NEWSLETTER_NAME, renderNewsletterEmail } from "../lib/newsletter/template"
 import type { Newsletter, NewsletterInput, NewsletterStats, NewsletterStatus, NewsletterSubscriber } from "../lib/newsletter/types"
+import { formatDate } from "../lib/dates"
 
 const STATUS_STYLES: Record<NewsletterStatus, string> = {
   draft: "bg-muted text-muted-foreground",
@@ -20,9 +21,6 @@ const StatusIcon = ({ status }: { status: NewsletterStatus }) => {
   if (status === "scheduled") return <Clock className="w-3 h-3" />
   return <Eye className="w-3 h-3" />
 }
-
-const formatDate = (value: string | null) =>
-  value ? new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "—"
 
 // The date that matters for each state: when it went, when it will go, or when
 // it was last touched.

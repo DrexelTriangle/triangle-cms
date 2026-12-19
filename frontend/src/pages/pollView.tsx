@@ -3,6 +3,8 @@ import type { FormEvent } from "react"
 import { Pencil, Plus, Trash2, RefreshCw, Check, X, Play, Archive } from "lucide-react"
 import { useApiFetch } from "../hooks/useApiFetch"
 import { DateTimeField } from "../components/ui/datetime-field"
+import { isoToLocalInput, localInputToISO } from "../lib/dates"
+import { readErrorMessage } from "../lib/http"
 
 type PollStatus = "draft" | "active" | "closed"
 
@@ -41,15 +43,6 @@ type PollListResponse = {
   polls?: Poll[]
 }
 
-async function readErrorMessage(res: Response, fallback: string) {
-  try {
-    const body = await res.json() as { error?: string }
-    return body.error?.trim() || fallback
-  } catch {
-    return fallback
-  }
-}
-
 type StateMeta = { label: string; className: string }
 
 const UNKNOWN_STATE_META: StateMeta = {
@@ -70,27 +63,6 @@ const STATE_META: Record<PollState, StateMeta> = {
 // not a reason to take the page down: an unlabelled badge beats a blank screen.
 function stateMeta(state: PollState): StateMeta {
   return STATE_META[state] ?? UNKNOWN_STATE_META
-}
-
-// The API speaks RFC3339; <input type="datetime-local"> speaks "YYYY-MM-DDTHH:mm"
-// with no zone. Slicing the local ISO string is what keeps a date the editor
-// picked from shifting by the UTC offset on the way to the form and back.
-function toLocalInput(value?: string): string {
-  if (!value) return ""
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ""
-  const offsetMs = date.getTimezoneOffset() * 60_000
-  return new Date(date.getTime() - offsetMs).toISOString().slice(0, 16)
-}
-
-// The way back out. A zoneless "YYYY-MM-DDTHH:mm" reaching the API is read as
-// UTC, so a 9am start saved from Philadelphia comes back as 5am. The browser
-// is the only side that knows which zone the editor typed in, so it has to say.
-function localInputToISO(value: string): string {
-  if (!value) return ""
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ""
-  return date.toISOString()
 }
 
 function formatRunDate(value?: string): string {
@@ -681,8 +653,8 @@ export default function PollView() {
                       onClick={() => {
                         setEditingPollId(poll.id)
                         setEditQuestion(poll.question)
-                        setEditStartsAt(toLocalInput(poll.starts_at))
-                        setEditEndsAt(toLocalInput(poll.ends_at))
+                        setEditStartsAt(isoToLocalInput(poll.starts_at))
+                        setEditEndsAt(isoToLocalInput(poll.ends_at))
                       }}
                       className="p-1.5 rounded-lg text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors"
                       title="Edit question and dates"

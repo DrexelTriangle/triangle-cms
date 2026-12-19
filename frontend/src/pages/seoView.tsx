@@ -3,6 +3,7 @@ import { Globe, Link2, AlertCircle, CheckCircle, RefreshCw, Info } from "lucide-
 import { useNavigate } from "react-router-dom"
 import { useApiFetch } from "../hooks/useApiFetch"
 import { useSessionAuth } from "../auth/sessionAuthContext"
+import { readErrorMessage } from "../lib/http"
 
 type SeoIssue = {
   article_id: number
@@ -34,15 +35,6 @@ const EMPTY_SETTINGS: SeoSettings = {
   og_description: "",
   sitemap_url: "",
   robots_url: "",
-}
-
-async function readErrorMessage(res: Response, fallback: string) {
-  try {
-    const body = await res.json() as { error?: string }
-    return body.error?.trim() || fallback
-  } catch {
-    return fallback
-  }
 }
 
 export default function SeoView() {

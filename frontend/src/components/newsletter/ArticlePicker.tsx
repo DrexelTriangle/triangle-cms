@@ -3,6 +3,7 @@ import { ImageOff, Search, X } from "lucide-react"
 import { useApiFetch } from "../../hooks/useApiFetch"
 import { COMICS_SECTION, fetchPickableArticles, toComic, type PickableArticle } from "../../lib/newsletter/articles"
 import { decodeEntities } from "../../lib/newsletter/template"
+import { formatDate } from "../../lib/dates"
 
 type ArticlePickerProps = {
   title?: string
@@ -13,9 +14,6 @@ type ArticlePickerProps = {
   onSelect: (article: PickableArticle) => void
   onClose: () => void
 }
-
-const formatDate = (value?: string) =>
-  value ? new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : ""
 
 export default function ArticlePicker({
   title = "Insert an article",
@@ -140,8 +138,8 @@ export default function ArticlePicker({
                           {added
                             ? "Already in this issue"
                             : article.scheduled
-                              ? `Scheduled for ${formatDate(article.published_date)}`
-                              : formatDate(article.published_date)}
+                              ? `Scheduled for ${formatDate(article.published_date, "")}`
+                              : formatDate(article.published_date, "")}
                         </span>
                       </span>
                     </button>

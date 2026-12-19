@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { useNavigate, useParams } from "react-router-dom"
 import { useApiFetch } from "../hooks/useApiFetch"
 import MediaPicker, { type MediaPickerItem } from "../components/MediaPicker"
+import { slugify } from "../lib/text"
 
 type Kind = "trivia" | "personality"
 type Status = "draft" | "published"
@@ -32,9 +33,6 @@ type ValidationBody = { errors?: string[]; warnings?: string[] }
 const emptyAnswer = (): Answer => ({ text: "", correct: false, result_key: null })
 const emptyQuestion = (): Question => ({ text: "", image_media_id: null, answers: [emptyAnswer(), emptyAnswer()], explanation: "" })
 
-const slugify = (title: string) =>
-  title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 180)
-
 // Keeps the last band ending at the question count so adding or removing a
 // question never leaves a gap the publish check would refuse.
 const retargetBands = (results: Result[], questionCount: number): Result[] => {
@@ -43,6 +41,8 @@ const retargetBands = (results: Result[], questionCount: number): Result[] => {
   const last = sorted[sorted.length - 1]
   return sorted.map((r) => (r === last ? { ...r, max: Math.max(r.min ?? 0, questionCount) } : r))
 }
+
+const MAX_SLUG_LENGTH = 180
 
 const inputClass = "w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/40"
 const buttonClass = "rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-muted"
@@ -134,7 +134,7 @@ export default function QuizEditor() {
     setDefinition((d) => ({ ...d, results: d.results.map((r, i) => (i === ri ? { ...r, ...patch } : r)) }))
 
   const body = (status: Status) => ({
-    slug: slug || slugify(title),
+    slug: slug || slugify(title).slice(0, MAX_SLUG_LENGTH),
     title,
     kind,
     status,
@@ -288,7 +288,7 @@ export default function QuizEditor() {
         <form className="space-y-6" onSubmit={(e) => { e.preventDefault(); void save(quiz?.status ?? "draft") }}>
           <div className="grid gap-4 md:grid-cols-2">
             <label className="text-sm">Title
-              <input className={inputClass} onChange={(e) => { setTitle(e.target.value); if (!slugEdited) setSlug(slugify(e.target.value)) }} required value={title} />
+              <input className={inputClass} onChange={(e) => { setTitle(e.target.value); if (!slugEdited) setSlug(slugify(e.target.value).slice(0, MAX_SLUG_LENGTH)) }} required value={title} />
             </label>
             <label className="text-sm">Slug
               <input className={inputClass} onChange={(e) => { setSlug(e.target.value); setSlugEdited(true) }} readOnly={isPublished} value={slug} />
