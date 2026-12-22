@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -87,21 +88,20 @@ func resolveUser(w http.ResponseWriter, r *http.Request, verifier *oidc.IDTokenV
 			}
 			// Try refresh
 			if session.RefreshToken != "" {
-				tr, err := auth.RefreshTokens(r.Context(), oidcCfg, session.RefreshToken)
+				err := renewSession(r.Context(), conn, oidcCfg, session.ID)
 				if err == nil {
-					newRefreshToken := strings.TrimSpace(tr.RefreshToken)
-					if newRefreshToken == "" {
-						newRefreshToken = session.RefreshToken
-					}
-					sessionTTL := auth.SessionTTL()
-					sessionMaxAge := int(sessionTTL.Seconds())
-					newExpiry := time.Now().Add(sessionTTL)
-					_ = db.UpdateSessionTokens(r.Context(), conn, session.ID, tr.AccessToken, newRefreshToken, newExpiry)
+					sessionMaxAge := int(auth.SessionTTL().Seconds())
 					http.SetCookie(w, &http.Cookie{
 						Name: "sid", Value: session.ID, HttpOnly: true,
 						SameSite: http.SameSiteLaxMode, Path: "/", MaxAge: sessionMaxAge,
 					})
 					return user, 0, ""
+				}
+				// Not a rejection, so the refresh token may still be good: keep
+				// the session and let the next request try again.
+				if !errors.Is(err, errSessionRejected) {
+					slog.Warn("auth: session not renewed; keeping it", "path", r.URL.Path, "error", err)
+					return nil, http.StatusUnauthorized, "unauthorized"
 				}
 				slog.Warn("auth: refresh failed", "path", r.URL.Path, "error", err)
 			}

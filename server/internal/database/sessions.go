@@ -49,13 +49,22 @@ func CreateSession(ctx context.Context, conn *sql.DB, s Session) error {
 	return err
 }
 
-func GetSessionByID(ctx context.Context, conn *sql.DB, id string) (Session, error) {
+const sessionByIDQuery = "SELECT id, user_id, access_token, refresh_token, expires_at FROM cms_sessions WHERE id = ?"
+
+func GetSessionByID(ctx context.Context, conn queryRower, id string) (Session, error) {
+	return scanSession(conn.QueryRowContext(ctx, sessionByIDQuery, id))
+}
+
+// LockSession reads a session and holds its row until tx ends, so only one
+// request at a time can renew it. FOR UPDATE reads the latest committed row.
+func LockSession(ctx context.Context, tx *sql.Tx, id string) (Session, error) {
+	return scanSession(tx.QueryRowContext(ctx, sessionByIDQuery+" FOR UPDATE", id))
+}
+
+func scanSession(row *sql.Row) (Session, error) {
 	var s Session
 	var expiresAtRaw any
-	err := conn.QueryRowContext(ctx,
-		"SELECT id, user_id, access_token, refresh_token, expires_at FROM cms_sessions WHERE id = ?",
-		id,
-	).Scan(&s.ID, &s.UserID, &s.AccessToken, &s.RefreshToken, &expiresAtRaw)
+	err := row.Scan(&s.ID, &s.UserID, &s.AccessToken, &s.RefreshToken, &expiresAtRaw)
 	if err != nil {
 		return Session{}, err
 	}
@@ -81,7 +90,7 @@ func GetSessionByID(ctx context.Context, conn *sql.DB, id string) (Session, erro
 	return s, nil
 }
 
-func UpdateSessionTokens(ctx context.Context, conn *sql.DB, id, accessToken, refreshToken string, expiresAt time.Time) error {
+func UpdateSessionTokens(ctx context.Context, conn execer, id, accessToken, refreshToken string, expiresAt time.Time) error {
 	_, err := conn.ExecContext(ctx,
 		"UPDATE cms_sessions SET access_token = ?, refresh_token = ?, expires_at = ? WHERE id = ?",
 		accessToken, refreshToken, expiresAt.UTC().Format("2006-01-02 15:04:05"), id,
@@ -89,7 +98,7 @@ func UpdateSessionTokens(ctx context.Context, conn *sql.DB, id, accessToken, ref
 	return err
 }
 
-func DeleteSession(ctx context.Context, conn *sql.DB, id string) error {
+func DeleteSession(ctx context.Context, conn execer, id string) error {
 	_, err := conn.ExecContext(ctx, "DELETE FROM cms_sessions WHERE id = ?", id)
 	return err
 }
