@@ -50,7 +50,7 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v10
+        uses: golangci/golangci-lint-action@v9
         with:
           # Keep in step with the version noted at the top of server/.golangci.yml.
           version: v2.16.0
