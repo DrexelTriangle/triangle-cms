@@ -1,0 +1,30 @@
+rules:
+  - id: triangle-http-client-without-timeout
+    languages: [go]
+    severity: ERROR
+    message: >-
+      Outbound HTTP without a client timeout. http.Get/Post/Head/PostForm and
+      http.DefaultClient never time out, and neither does an http.Client
+      literal without Timeout, so one stalled upstream (Cloudflare, Slack,
+      Akismet, the embeddings or imaging sidecar, a sideloaded image host)
+      pins a goroutine and its DB connection until the process restarts. A
+      request context from the incoming request is not enough: it has no
+      deadline. Construct an http.Client with an explicit Timeout, as every
+      client in internal/ does.
+    metadata:
+      category: reliability
+    paths:
+      exclude:
+        - "*_test.go"
+        # Pre-existing: the OIDC token exchange uses http.DefaultClient. Remove
+        # this exclusion once it takes a client with a Timeout.
+        - "server/internal/auth/oidc.go"
+    pattern-either:
+      - pattern: http.Get(...)
+      - pattern: http.Post(...)
+      - pattern: http.Head(...)
+      - pattern: http.PostForm(...)
+      - pattern: http.DefaultClient
+      - patterns:
+          - pattern: http.Client{...}
+          - pattern-not: "http.Client{..., Timeout: $T, ...}"

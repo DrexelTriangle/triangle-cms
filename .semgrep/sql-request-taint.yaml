@@ -1,0 +1,44 @@
+rules:
+  - id: triangle-sql-from-request-input
+    languages: [go]
+    severity: ERROR
+    mode: taint
+    message: >-
+      A value from the HTTP request (query string, form, path or header) flows
+      into the SQL text of a database call. Concatenating request input into a
+      statement is SQL injection, whatever escaping was attempted. Bind it as a
+      `?` placeholder argument. If the value selects a column or sort order,
+      map it through a fixed allow-list (switch or map lookup) and concatenate
+      the constant from the list, never the raw input.
+    metadata:
+      category: security
+      cwe: "CWE-89: SQL Injection"
+    paths:
+      exclude:
+        - "*_test.go"
+    pattern-sources:
+      - pattern: $R.URL.Query().Get(...)
+      - pattern: $R.FormValue(...)
+      - pattern: $R.PostFormValue(...)
+      - pattern: $R.PathValue(...)
+      - pattern: $R.Header.Get(...)
+    pattern-sanitizers:
+      - pattern: strconv.Atoi(...)
+      - pattern: strconv.ParseInt(...)
+      - pattern: strconv.ParseUint(...)
+      - pattern: strconv.ParseBool(...)
+    # Only the statement text is a sink. Values passed after it are bound by
+    # the driver and are safe.
+    pattern-sinks:
+      - patterns:
+          - pattern: $DB.$METHOD($CTX, $SQL, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(QueryContext|QueryRowContext|ExecContext|PrepareContext)$
+          - focus-metavariable: $SQL
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(Query|QueryRow|Exec|Prepare)$
+          - focus-metavariable: $SQL

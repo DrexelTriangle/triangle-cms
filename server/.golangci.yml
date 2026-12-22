@@ -1,0 +1,146 @@
+# golangci-lint v2 configuration. CI pins the binary (see
+# .github/workflows/ci.yml, golangci-lint job); keep a local install on the same
+# version so results agree:
+#   go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  # "standard" = errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - errorlint
+    - rowserrcheck
+    - sqlclosecheck
+
+  settings:
+    # Architecture rules. Each one encodes layering the import graph already
+    # obeys (go list -f '{{.ImportPath}}: {{join .Imports " "}}' ./...); they
+    # exist to stop regressions, not to describe an ideal. If a rule blocks a
+    # change, prefer moving the shared code down a layer over loosening it.
+    #
+    # Layers, bottom to top:
+    #   leaves      models, mediatype, wordangle, metrics, auth, akismet,
+    #               slack, mailer, scraper, cdnpurge
+    #   storage     database (models, mediatype, wordangle only)
+    #   services    middleware, activity, embeddings, imaging, newsletter
+    #   http        handlers, then routes, then package main
+    depguard:
+      rules:
+        # Shared data types. Anything here importing another internal package
+        # risks an import cycle the moment that package uses models.
+        models:
+          files:
+            - "**/internal/models/**"
+          deny:
+            - pkg: server/internal
+              desc: internal/models is the bottom layer and must not import other internal packages
+
+        # Self-contained clients and helpers. They are handed what they need
+        # by main/handlers, so they never reach back into storage or HTTP.
+        leaf-packages:
+          files:
+            - "**/internal/mediatype/**"
+            - "**/internal/wordangle/**"
+            - "**/internal/metrics/**"
+            - "**/internal/auth/**"
+            - "**/internal/akismet/**"
+            - "**/internal/slack/**"
+            - "**/internal/mailer/**"
+            - "**/internal/scraper/**"
+          deny:
+            - pkg: server/internal
+              desc: leaf packages take their dependencies as arguments; they must not import other internal packages
+
+        # The CDN purger only reports metrics; it is fed paths by handlers.
+        cdnpurge:
+          files:
+            - "**/internal/cdnpurge/**"
+          deny:
+            - pkg: server/internal/database
+              desc: cdnpurge is fed paths by its callers and must not read the database
+            - pkg: server/internal/handlers
+              desc: handlers depend on cdnpurge, not the reverse
+            - pkg: server/internal/routes
+              desc: routes is the top of the HTTP layer
+            - pkg: server/internal/middleware
+              desc: cdnpurge is not part of the HTTP layer
+
+        # The storage layer knows nothing about HTTP or the services above it.
+        database:
+          files:
+            - "**/internal/database/**"
+          deny:
+            - pkg: server/internal/handlers
+              desc: database must not depend on the HTTP layer
+            - pkg: server/internal/routes
+              desc: database must not depend on the HTTP layer
+            - pkg: server/internal/middleware
+              desc: database must not depend on the HTTP layer
+            - pkg: server/internal/auth
+              desc: database stores sessions but must not depend on the OIDC client
+            - pkg: server/internal/activity
+              desc: activity is built on top of database
+            - pkg: server/internal/embeddings
+              desc: embeddings is built on top of database
+            - pkg: server/internal/imaging
+              desc: imaging is built on top of database
+            - pkg: server/internal/newsletter
+              desc: newsletter is built on top of database
+            - pkg: server/internal/cdnpurge
+              desc: database must not trigger CDN purges; handlers do that after a write
+            - pkg: server/internal/slack
+              desc: database must not send notifications
+            - pkg: server/internal/mailer
+              desc: database must not send mail
+
+        # Only routes (and main) may wire handlers up.
+        no-handlers-below-routes:
+          files:
+            - "**/internal/**"
+            - "!**/internal/routes/**"
+            - "!**/internal/handlers/**"
+          deny:
+            - pkg: server/internal/handlers
+              desc: only internal/routes and package main may import handlers
+
+        # routes is the top of the internal tree; only package main imports it.
+        no-routes-in-internal:
+          files:
+            - "**/internal/**"
+            - "!**/internal/routes/**"
+          deny:
+            - pkg: server/internal/routes
+              desc: only package main may import internal/routes
+
+        # Background services and middleware sit below the handlers.
+        services:
+          files:
+            - "**/internal/middleware/**"
+            - "**/internal/activity/**"
+            - "**/internal/embeddings/**"
+            - "**/internal/imaging/**"
+            - "**/internal/newsletter/**"
+          deny:
+            - pkg: server/internal/handlers
+              desc: services sit below the HTTP handlers
+            - pkg: server/internal/routes
+              desc: services sit below the HTTP handlers
+
+  exclusions:
+    presets:
+      - std-error-handling
+
+issues:
+  # Pre-existing findings are not mass-fixed; CI fails only on issues a change
+  # introduces relative to main (~100 at the time of writing: errcheck,
+  # errorlint, rowserrcheck, bodyclose, sqlclosecheck, staticcheck). Run
+  # `golangci-lint run --new-from-merge-base=` (empty) locally to see the full
+  # backlog. Note this also means a push to main itself reports nothing.
+  new-from-merge-base: origin/main
+  max-issues-per-linter: 0
+  max-same-issues: 0
