@@ -89,6 +89,9 @@ func (a *analyzer) routes() ([]*Route, error) {
 		return nil, fmt.Errorf("routes.Register has %d mux.Handle calls but %d were extracted; teach routes() the new statement shape", total, len(out))
 	}
 	for _, r := range out {
+		if r.Handler.Func == "" || strings.HasSuffix(r.Handler.Func, "(unresolved)") {
+			return nil, fmt.Errorf("%s %s: cannot read its handler %s; teach unwrapHandler() the new shape", r.Method, r.Path, r.Handler.Func)
+		}
 		for _, m := range r.Middleware {
 			name, _, _ := strings.Cut(m, "(")
 			if !knownMiddleware[name] {
@@ -154,7 +157,7 @@ func (a *analyzer) middlewareLocals(decl *ast.FuncDecl, info *types.Info) map[st
 }
 
 func (a *analyzer) unwrapHandler(e ast.Expr, info *types.Info, locals map[string][]string, r *Route) {
-	switch x := e.(type) {
+	switch x := ast.Unparen(e).(type) {
 	case *ast.CallExpr:
 		switch f := x.Fun.(type) {
 		case *ast.Ident: // local middleware var
