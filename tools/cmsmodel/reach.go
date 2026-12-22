@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"go/token"
 	"go/types"
 	"sort"
 	"strings"
@@ -23,9 +24,13 @@ type edge struct {
 	site   string
 	callee *ssa.Function
 	inLoop bool
-	passTx bool
+	passTx bool // a *sql.Tx is among the arguments
+	passDB bool // a *sql.DB or *sql.Conn is
 	isGo   bool
 	table  string
+	// callback: the function called was handed to fn, so the call graph lists
+	// what every caller in the program hands it.
+	callback bool
 }
 
 // reach walks the call graph from fn over module functions and collects what
@@ -42,6 +47,7 @@ func (a *analyzer) reach(fn *ssa.Function, shallow bool) Reach {
 	callSites := map[*ssa.Function]map[string]bool{}
 	tables := map[string]bool{}
 
+	queued := map[*ssa.Function]bool{fn: true}
 	queue := []state{{fn: fn}}
 	for len(queue) > 0 {
 		s := queue[0]
@@ -97,7 +103,20 @@ func (a *analyzer) reach(fn *ssa.Function, shallow bool) Reach {
 		if shallow && s.fn == fn {
 			continue
 		}
-		for _, e := range a.edges(s.fn) {
+		edges := a.edges(s.fn)
+		// Of the callbacks a site may call, this root's own are the ones it has
+		// already built or named on the way here. Follow the rest only when
+		// there are none, as for a callback made before the root started.
+		ownCallback := map[string]bool{}
+		for _, e := range edges {
+			if e.callback && queued[e.callee] {
+				ownCallback[e.site] = true
+			}
+		}
+		for _, e := range edges {
+			if e.callback && ownCallback[e.site] && !queued[e.callee] {
+				continue
+			}
 			if se := a.sideEffect(e); se != nil {
 				se.Loop = e.inLoop || s.loop
 				effects[se.Kind+"|"+se.Call+"|"+se.Pos] = se
@@ -113,10 +132,11 @@ func (a *analyzer) reach(fn *ssa.Function, shallow bool) Reach {
 				callSites[e.callee] = map[string]bool{}
 			}
 			callSites[e.callee][e.site] = true
-			next := state{fn: e.callee, loop: s.loop || e.inLoop, tx: s.tx || e.passTx, async: s.async || e.isGo, table: e.table}
+			next := state{fn: e.callee, loop: s.loop || e.inLoop, tx: e.passTx || hasTxParam(e.callee) || (s.tx && !e.passDB), async: s.async || e.isGo, table: e.table}
 			if next.table == "" && s.table != "" && hasTableParam(e.callee) {
 				next.table = s.table
 			}
+			queued[next.fn] = true
 			queue = append(queue, next)
 		}
 	}
@@ -194,6 +214,16 @@ func hasTableParam(fn *ssa.Function) bool {
 // called later by code the walk does not enter.
 func (a *analyzer) edges(fn *ssa.Function) []edge {
 	var out []edge
+	ref := func(v ssa.Value, pos token.Pos) {
+		f, ok := v.(*ssa.Function)
+		if !ok || !a.inModuleFn(f) {
+			return
+		}
+		if isHandlerSig(f.Signature) && f.Parent() == nil {
+			return // a named handler passed as a value is another route
+		}
+		out = append(out, edge{site: a.pos(pos) + "#ref", callee: f, inLoop: a.inLoop(fn, pos)})
+	}
 	node := a.cg.Nodes[fn]
 	bySite := map[ssa.CallInstruction][]*ssa.Function{}
 	if node != nil {
@@ -219,17 +249,24 @@ func (a *analyzer) edges(fn *ssa.Function) []edge {
 					continue
 				}
 				_, isGo := instr.(*ssa.Go)
-				passTx, table := false, ""
-				for i, arg := range common.Args {
-					if isTxType(arg.Type()) {
+				callback := false
+				switch common.Value.(type) {
+				case *ssa.Parameter, *ssa.FreeVar:
+					callback = !common.IsInvoke()
+				}
+				passTx, passDB := false, false
+				for _, arg := range common.Args {
+					ref(arg, pos) // before the call, which may call it back
+					switch sqlHandle(arg) {
+					case "Tx":
 						passTx = true
+					case "DB", "Conn":
+						passDB = true
 					}
-					_ = i
 				}
 				sort.Slice(callees, func(i, j int) bool { return fname(callees[i]) < fname(callees[j]) })
 				for _, c := range callees {
-					table = constTableArg(c, common)
-					out = append(out, edge{site: a.pos(pos) + "#" + fmt.Sprint(int(pos)), callee: c, inLoop: a.inLoop(fn, pos), passTx: passTx, isGo: isGo, table: table})
+					out = append(out, edge{site: a.pos(pos) + "#" + fmt.Sprint(int(pos)), callee: c, inLoop: a.inLoop(fn, pos), passTx: passTx, passDB: passDB, isGo: isGo, table: constTableArg(c, common), callback: callback})
 				}
 				continue
 			}
@@ -237,20 +274,9 @@ func (a *analyzer) edges(fn *ssa.Function) []edge {
 			var ops []*ssa.Value
 			ops = instr.Operands(ops)
 			for _, v := range ops {
-				if v == nil || *v == nil {
-					continue
+				if v != nil && *v != nil {
+					ref(*v, pos)
 				}
-				f, ok := (*v).(*ssa.Function)
-				if !ok || !a.inModuleFn(f) {
-					continue
-				}
-				if mc, ok := instr.(*ssa.MakeClosure); ok && mc.Fn != f {
-					continue
-				}
-				if isHandlerSig(f.Signature) && f.Parent() == nil {
-					continue // a named handler passed as a value is another route
-				}
-				out = append(out, edge{site: a.pos(pos) + "#ref", callee: f, inLoop: a.inLoop(fn, pos)})
 			}
 		}
 	}
@@ -274,13 +300,36 @@ func constTableArg(callee *ssa.Function, c *ssa.CallCommon) string {
 	return ""
 }
 
-func isTxType(t types.Type) bool {
+// sqlHandle names the database/sql type of v ("Tx", "DB", "Conn"), or "". It
+// looks through the conversion that passing one as an interface (execer) adds.
+func sqlHandle(v ssa.Value) string {
+	if mi, ok := v.(*ssa.MakeInterface); ok {
+		v = mi.X
+	}
+	return sqlHandleType(v.Type())
+}
+
+func sqlHandleType(t types.Type) string {
 	p, ok := t.(*types.Pointer)
 	if !ok {
-		return false
+		return ""
 	}
 	n, ok := p.Elem().(*types.Named)
-	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "database/sql" && n.Obj().Name() == "Tx"
+	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != "database/sql" {
+		return ""
+	}
+	return n.Obj().Name()
+}
+
+// hasTxParam reports whether fn is handed a transaction, as the callback of a
+// run-in-a-transaction helper is.
+func hasTxParam(fn *ssa.Function) bool {
+	for _, p := range fn.Params {
+		if sqlHandleType(p.Type()) == "Tx" {
+			return true
+		}
+	}
+	return false
 }
 
 func isHTTPDispatch(c *ssa.CallCommon) bool {

@@ -35,8 +35,18 @@ var CDNPurgeURLs = promauto.NewCounterVec(
 	[]string{"result"},
 )
 
+// CDNPurgeHeld is how many URLs are waiting because the public origin is down
+// and purging would delete the last copy readers can load. 0 in normal running.
+var CDNPurgeHeld = promauto.NewGauge(
+	prometheus.GaugeOpts{
+		Name: "cdn_purge_held_urls",
+		Help: "Public-site URLs whose purge is held while the public origin is down",
+	},
+)
+
 // CDNWarmRequests counts the cache warmer's re-requests of purged pages by
-// result: warmed (2xx through Cloudflare) or failed.
+// result: warmed (2xx through Cloudflare), failed, or stale (the edge still
+// served a copy older than the purge, so the purge evicted nothing).
 var CDNWarmRequests = promauto.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "cdn_warm_requests_total",

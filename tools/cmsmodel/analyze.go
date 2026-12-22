@@ -239,10 +239,11 @@ func (a *analyzer) indexFunc(fn *ssa.Function) {
 	sites := a.dbSite[fn]
 	sort.Slice(sites, func(i, j int) bool { return sites[i].instr.Pos() < sites[j].instr.Pos() })
 	var prepared *Query
+	var preparedOn string
 	for _, s := range sites {
 		q := a.sites[s.id]
 		if strings.HasPrefix(s.method, "Prepare") {
-			prepared = q
+			prepared, preparedOn = q, s.recv
 		} else if s.recv == "Stmt" && prepared != nil {
 			q.SQL, q.Dynamic, q.Tables = prepared.SQL, prepared.Dynamic, prepared.Tables
 			q.Verb, q.RW = classify(q.SQL, s.method)
@@ -250,6 +251,7 @@ func (a *analyzer) indexFunc(fn *ssa.Function) {
 				q.Target = targetTable(q.SQL)
 			}
 			q.Receiver = "Stmt (prepared at " + prepared.Pos + ")"
+			s.recv = preparedOn // it runs in a transaction if the Prepare did
 		}
 	}
 }
@@ -453,7 +455,8 @@ var targetRes = []*regexp.Regexp{
 // are only read).
 func targetTable(sql string) string {
 	for _, re := range targetRes {
-		if m := re.FindStringSubmatch(sql); m != nil {
+		// INTO: the name is a {hole}, so the optional INTO matched as the name.
+		if m := re.FindStringSubmatch(sql); m != nil && !strings.EqualFold(m[1], "INTO") {
 			return m[1]
 		}
 	}

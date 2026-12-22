@@ -2,16 +2,16 @@
 // content behind them changes.
 //
 // Scalene's pages tell Cloudflare it may keep them: an article for 30 days
-// (src/layouts/ArticleLayout.astro), the homepage for a day (src/pages/
-// index.astro), a section or author page for 5 minutes. Those edge lifetimes
-// are only safe because this package purges on every write; without it a
-// correction, a retraction or an unpublish would stay public that long.
+// (src/layouts/ArticleLayout.astro), the homepage, section and author pages for
+// up to a week. Those edge lifetimes are only safe because this package purges
+// on every write; without it a correction, a retraction or an unpublish would
+// stay public that long.
 //
 // The contract with Scalene, which nothing in this repo can check: the
 // homepage response carries "Cache-Tag: homepage" (HomepageCacheTag), because
 // on this zone only prefix, tag and host purges evict HTML; a URL purge returns
 // success and evicts nothing. If the homepage lost that header, its purges
-// would silently do nothing and it would be up to a day stale. Verify with a
+// would silently do nothing and it would be up to a week stale. Verify with a
 // cf-cache-status HIT, a purge, then a MISS -- never from success:true alone.
 //
 // Purges are queued, not sent inline: an editor's save must never wait on, or
@@ -88,6 +88,12 @@ type Config struct {
 	// one with warmTimeout.
 	NoWarm     bool
 	WarmClient *http.Client
+
+	// NoHold turns off holding purges while the public origin is down
+	// (hold.go). HealthClient is the client that check uses; nil gives one with
+	// healthTimeout.
+	NoHold       bool
+	HealthClient *http.Client
 }
 
 // Purger queues and sends Cloudflare purge-by-URL requests.
@@ -101,6 +107,9 @@ type Purger struct {
 	before   func()
 	warmer   *warmer       // nil when warming is off
 	backoff  time.Duration // before the one in-flush retry
+
+	health    *http.Client // nil when holding is off
+	holdRetry time.Duration
 
 	mu      sync.Mutex
 	pending map[string]struct{}
@@ -136,18 +145,24 @@ func New(cfg Config) (*Purger, error) {
 	if !cfg.NoWarm {
 		w = newWarmer(cfg.WarmClient)
 	}
+	var health *http.Client
+	if !cfg.NoHold {
+		health = newHealthClient(cfg.HealthClient)
+	}
 	return &Purger{
-		zoneID:   zone,
-		token:    token,
-		site:     site,
-		delay:    delay,
-		endpoint: endpoint,
-		client:   client,
-		before:   cfg.BeforeFlush,
-		warmer:   w,
-		backoff:  retryBackoff,
-		pending:  make(map[string]struct{}),
-		wake:     make(chan struct{}, 1),
+		zoneID:    zone,
+		token:     token,
+		site:      site,
+		delay:     delay,
+		endpoint:  endpoint,
+		client:    client,
+		before:    cfg.BeforeFlush,
+		warmer:    w,
+		backoff:   retryBackoff,
+		health:    health,
+		holdRetry: holdRetry,
+		pending:   make(map[string]struct{}),
+		wake:      make(chan struct{}, 1),
 	}, nil
 }
 
@@ -261,7 +276,7 @@ func (p *Purger) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			p.drainOnShutdown()
+			p.drainOnShutdown(false)
 			return
 		case <-p.wake:
 		}
@@ -269,19 +284,36 @@ func (p *Purger) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			p.drainOnShutdown()
+			p.drainOnShutdown(false)
 			return
 		case <-timer.C:
+		}
+		if ready, held := p.waitForOrigin(ctx); !ready {
+			p.drainOnShutdown(held)
+			return
 		}
 		p.flush(ctx, true)
 	}
 }
 
 // drainOnShutdown is the last flush. It does not requeue failures: Run is
-// returning, so nothing would ever send them.
-func (p *Purger) drainOnShutdown() {
+// returning, so nothing would ever send them. held says the origin was already
+// known to be down; otherwise a check too slow for this short deadline is not
+// taken as an outage, since a dead origin makes Cloudflare answer quickly.
+func (p *Purger) drainOnShutdown(held bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
+	if p.queued() > 0 {
+		healthCtx, done := context.WithTimeout(ctx, shutdownHealthTimeout)
+		down := p.originDown(healthCtx)
+		if healthCtx.Err() != nil {
+			down = held
+		}
+		done()
+		if down {
+			p.dropBroadPurges()
+		}
+	}
 	p.flush(ctx, false)
 }
 
@@ -364,7 +396,7 @@ func retryable(err error) bool {
 // The root cannot go as a prefix, which would be the whole site, and a URL
 // purge evicts nothing for the reason above. So it goes as the cache tag the
 // homepage response carries (Scalene index.astro sends "Cache-Tag: homepage"),
-// which evicts that page alone. Scalene caches the homepage for a day on the
+// which evicts that page alone. Scalene caches the homepage for a week on the
 // strength of this purge.
 //
 // Cloudflare takes one purge type per request, so a batch holding the root is
