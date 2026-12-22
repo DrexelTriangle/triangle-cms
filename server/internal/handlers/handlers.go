@@ -818,6 +818,33 @@ func parseAuthorIDs(raw any) ([]int64, error) {
 	return authorIDs, nil
 }
 
+// authorListQuery picks the page of authors first and counts articles for those
+// only. Counting joins every author with every byline, which is most of the
+// work when the page is short.
+//
+// The order is applied twice, because the join does not keep the inner one, and
+// ends in id so that authors sharing a name stay put from one page to the next.
+func authorListQuery(conditions []string, sortBy, sortDir string, limit, offset int) string {
+	order := " ORDER BY a.`id` DESC"
+	if col, ok := db.AuthorSortByColumn[sortBy]; ok {
+		dir := "ASC"
+		if strings.EqualFold(sortDir, string(models.SortDirectionDescending)) {
+			dir = "DESC"
+		}
+		order = " ORDER BY a.`" + col + "` " + dir + ", a.`id`"
+	}
+
+	page := "SELECT a.`id`, a.`display_name`, a.`login`, a.`email`, a.`archived_at` FROM `authors` a"
+	if len(conditions) > 0 {
+		page += " WHERE " + strings.Join(conditions, " AND ")
+	}
+	page = db.BuildOrderLimit(page+order, "", "", nil, limit, offset)
+
+	return "SELECT a.`id`, a.`display_name`, a.`login`, a.`email`, COUNT(aa.`articles_id`) AS `article_count`, a.`archived_at`" +
+		" FROM (" + page + ") a LEFT JOIN `articles_authors` aa ON a.`id` = aa.`author_id`" +
+		" GROUP BY a.`id`, a.`display_name`, a.`login`, a.`email`, a.`archived_at`" + order
+}
+
 // @Summary List authors
 // @Description The email field is returned to signed-in editors only.
 // @Tags authors
@@ -879,17 +906,7 @@ func GetAuthors(conn *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		query := "SELECT a.`id`, a.`display_name`, a.`login`, a.`email`, COUNT(aa.`articles_id`) AS `article_count`, a.`archived_at` FROM `authors` a LEFT JOIN `articles_authors` aa ON a.`id` = aa.`author_id`"
-		if len(conditions) > 0 {
-			query += " WHERE " + strings.Join(conditions, " AND ")
-		}
-		query += " GROUP BY a.`id`, a.`display_name`, a.`login`, a.`email`, a.`archived_at`"
-		if sortBy == "" {
-			query += " ORDER BY a.`id` DESC"
-		}
-		query = db.BuildOrderLimit(query, sortBy, q.Get("sort_direction"), db.AuthorSortByColumn, limit, offset)
-
-		rows, err := conn.QueryContext(r.Context(), query, args...)
+		rows, err := conn.QueryContext(r.Context(), authorListQuery(conditions, sortBy, q.Get("sort_direction"), limit, offset), args...)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
