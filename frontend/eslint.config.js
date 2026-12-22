@@ -19,7 +19,7 @@ const restrictImports = (files, regex, message) => ({
   },
 })
 const mayNotImport = (files, folders, message) =>
-  restrictImports(files, `^(\\.{1,2}|@)/(.*/)?(${folders.join('|')})/`, message)
+  restrictImports(files, `^(\\.{1,2}|@)/(.*/)?(${folders.join('|')})(/|$)`, message)
 
 export default defineConfig([
   globalIgnores(['dist', '.stryker-tmp', 'reports']),
@@ -40,7 +40,7 @@ export default defineConfig([
     'A component must not import a page. Move the shared part into src/components or src/lib.'),
   // After src/components/**: for these files it replaces that entry. Anything
   // outside the folder except src/lib is refused, so ../Sidebar is caught too.
-  restrictImports(['src/components/ui/**'], '^(\\.\\.|@)/(?!(\\.\\./)*lib/|components/ui/)',
+  restrictImports(['src/components/ui/**'], '^(\\.\\.|@)/(?!(\\.\\./)*lib(/|$)|components/ui(/|$))',
     'components/ui holds plain controls and may import only src/lib: pass data and callbacks in as props.'),
   mayNotImport(['src/lib/**', 'src/seo/**'], ['pages', 'components'],
     'src/lib and src/seo sit below the UI: move what you need down into src/lib.'),
