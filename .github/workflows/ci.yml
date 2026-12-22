@@ -89,6 +89,29 @@ jobs:
             exit 1
           fi
 
+  # docs/model/contract.txt lists what each route and job may do: who may call
+  # it, what it writes, what it sets off. A PR that drops a role check or a cache
+  # purge shows up there as a changed line, which the tests above mostly miss
+  # because they run without a database.
+  route-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: |
+            server/go.sum
+            tools/cmsmodel/go.sum
+      - name: Test the generator
+        run: go -C tools/cmsmodel test ./...
+      - name: Committed contract is current
+        run: |
+          if ! go -C tools/cmsmodel run . -repo ../.. -check; then
+            echo "::error file=docs/model/contract.txt::The contract check failed. If the listed changes are intended, run 'go -C tools/cmsmodel run . -repo ../..' from the repo root and commit docs/model/contract.txt."
+            exit 1
+          fi
+
   docker-builds:
     runs-on: ubuntu-latest
     steps:

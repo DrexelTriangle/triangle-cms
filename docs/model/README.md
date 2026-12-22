@@ -31,7 +31,8 @@ when what the code may do changes. In review, read its diff as the answer to:
 None of these needs a database to check. Most of the CMS tests that would
 notice need `CMS_TEST_DSN`, which CI does not set.
 
-CI does not run `-check` yet. Until it does, the file can go stale.
+CI runs `-check` on every PR (the `route-contract` job). When it fails and the
+change is intended, run the first command and commit the file.
 
 ## How it works
 
