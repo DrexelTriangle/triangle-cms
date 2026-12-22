@@ -49,7 +49,9 @@ func TestHomepageCache_LoadInFlightAtInvalidateIsNotKeptOrJoined(t *testing.T) {
 		res, _ := c.get(context.Background())
 		first <- res
 	}()
-	waitFor(t, func() bool { return c.waiting() == 1 })
+	// The load runs in its own goroutine, so a waiter does not mean it has
+	// started; if it had not, the second load would be the one that blocks.
+	waitFor(t, func() bool { return c.waiting() == 1 && loads.Load() == 1 })
 
 	c.invalidate()
 
