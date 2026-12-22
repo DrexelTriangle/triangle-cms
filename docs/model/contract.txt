@@ -147,6 +147,11 @@ PUT /v1/articles/{slug}/edit-lock | signed in (any role) | - | - | -
 DELETE /v1/articles/{slug}/edit-lock | signed in (any role) | - | - | -
 POST /v1/article-previews | signed in (any role) | - | article_previews | -
 
+## Middleware (what a route behind it may also do)
+
+middleware.OptionalAuth | - | - | cms_sessions, cms_users | http-out, oidc-http, oidc-verify
+middleware.RequireAuth | - | - | cms_sessions, cms_users | http-out, oidc-http, oidc-verify
+
 ## Background jobs
 
 database.RunScheduler | - | cms_polls | articles | cdn-purge
@@ -157,9 +162,9 @@ go func(){ worker.Run(schedulerCtx) } | - | newsletter_links | newsletter_delive
 
 ## Functions only tests use, or nothing does
 
-database.IndexMediaRoot
-database.HasYoastVariables
-database.ResetSettingsCache
-database.InvalidatePopularTags
 database.ArticleHasAuthor
+database.HasYoastVariables
+database.IndexMediaRoot
+database.InvalidatePopularTags
+database.ResetSettingsCache
 handlers.verifySlackRequest
