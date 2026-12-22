@@ -422,6 +422,9 @@ func PostTaxonomy(conn *sql.DB) http.HandlerFunc {
 			return
 		}
 		refreshTaxonomyDerivedState(r, conn, slug, parentSlugForRecount(parentSlug))
+		if taxType != string(models.TaxonomyTypeTag) {
+			purgeSectionPages(conn)
+		}
 		action := "taxonomy_created"
 		if taxType == string(models.TaxonomyTypeTag) {
 			action = "tag_created"
@@ -616,6 +619,9 @@ func PutTaxonomyItem(conn *sql.DB) http.HandlerFunc {
 			action = "tag_updated"
 		}
 		refreshTaxonomyDerivedState(r, conn, slug, newSlug, parentSlugForRecount(parentSlug))
+		if taxType != string(models.TaxonomyTypeTag) || newType != string(models.TaxonomyTypeTag) {
+			purgeSectionPages(conn, slug)
+		}
 		activity.LogRequest(r, action, fmt.Sprintf("%s: %s", taxType, title), "old_slug", slug, "new_slug", newSlug)
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -713,6 +719,9 @@ func DeleteTaxonomyItem(conn *sql.DB) http.HandlerFunc {
 			return
 		}
 		refreshTaxonomyDerivedState(r, conn, slug, deletedParentSlug)
+		if taxType != string(models.TaxonomyTypeTag) {
+			purgeSectionPages(conn, slug)
+		}
 		action := "taxonomy_deleted"
 		if taxType == string(models.TaxonomyTypeTag) {
 			action = "tag_deleted"

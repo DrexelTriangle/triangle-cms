@@ -881,6 +881,28 @@ func possessiveVariant(phrase string) string {
 	return strings.Join(words, " ")
 }
 
+// SectionPageSlugs returns the slug of every section and subsection page.
+func SectionPageSlugs(ctx context.Context, conn *sql.DB) ([]string, error) {
+	if conn == nil {
+		return nil, nil
+	}
+	rows, err := conn.QueryContext(ctx,
+		"SELECT slug FROM site_taxonomy WHERE kind IN ('section', 'subsection') ORDER BY slug")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var slugs []string
+	for rows.Next() {
+		var slug string
+		if err := rows.Scan(&slug); err != nil {
+			return nil, err
+		}
+		slugs = append(slugs, slug)
+	}
+	return slugs, rows.Err()
+}
+
 // SectionPagesForCategories returns the slug of every section and subsection
 // page that lists an article filed under categories: each taxonomy row whose
 // CategoryMatchValues meets one of them, plus every ancestor of such a row,

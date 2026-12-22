@@ -5,17 +5,18 @@ import (
 	"testing"
 )
 
-// Scalene caches articles for 30 days, so a footer or site-title change must
-// evict every article page; "/article/" travels as a prefix and does that.
-func TestPurgeSiteChrome_EvictsEveryArticlePage(t *testing.T) {
+// Scalene caches articles for 30 days and author pages for a week, so a footer
+// or site-title change must evict them all; each travels as a prefix.
+func TestPurgeSiteChrome_EvictsEveryArticleAndAuthorPage(t *testing.T) {
 	rec, waitFlush := installTestPurger(t)
 
-	purgeSiteChrome()
+	purgeSiteChrome(nil)
 	waitFlush()
 
 	want := []string{
 		"https://www.thetriangle.org/",
 		"https://www.thetriangle.org/article/",
+		"https://www.thetriangle.org/author/",
 	}
 	if got := rec.got(); !slices.Equal(got, want) {
 		t.Fatalf("purged %v, want %v", got, want)

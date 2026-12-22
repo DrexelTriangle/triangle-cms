@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,7 +37,22 @@ const (
 	warmUserAgent = "TriangleCMS-CacheWarmer/1 (+https://www.thetriangle.org)"
 	// maxWarmPerFlush caps one flush's warming; past it, the rest fill on read.
 	maxWarmPerFlush = 100
+	// staleAge is how old a cache HIT may be right after a purge. Another reader
+	// can refill the page in the seconds before the warmer asks; a copy older
+	// than this was never evicted.
+	staleAge = time.Minute
 )
+
+// survivedPurge reports whether a response is a cached copy that predates the
+// purge. Cloudflare can answer success:true and evict nothing, and with pages
+// cached for weeks that must not pass silently.
+func survivedPurge(h http.Header) bool {
+	if !strings.EqualFold(h.Get("CF-Cache-Status"), "HIT") {
+		return false
+	}
+	age, err := strconv.Atoi(strings.TrimSpace(h.Get("Age")))
+	return err == nil && time.Duration(age)*time.Second > staleAge
+}
 
 type warmer struct {
 	client *http.Client
@@ -119,6 +135,9 @@ func (w *warmer) fetch(u string) {
 	result := "warmed"
 	if resp.StatusCode/100 != 2 {
 		result = "failed"
+	} else if survivedPurge(resp.Header) {
+		result = "stale"
+		slog.Error("cdn purge evicted nothing: the edge still serves the old page", "url", u, "age", resp.Header.Get("Age"))
 	}
 	metrics.CDNWarmRequests.WithLabelValues(result).Inc()
 }
