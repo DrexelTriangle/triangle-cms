@@ -14,7 +14,7 @@ rules:
         - server/internal/cdnpurge/cdnpurge.go
     paths:
       exclude:
-        - "*_test.go"
+        - "**/*_test.go"
     pattern-either:
       - pattern: 'map[$K]$V{..., "files": $X, ...}'
       - pattern: '$M["files"] = $X'

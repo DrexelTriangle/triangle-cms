@@ -55,6 +55,8 @@ jobs:
           # Keep in step with the version noted at the top of server/.golangci.yml.
           version: v2.16.0
           working-directory: server
+          # Fail only on issues this PR/push adds; see server/.golangci.yml.
+          only-new-issues: true
 
   # Repo-specific rules in .semgrep/ (SQL injection, client timeouts,
   # Cloudflare purge mode, secrets in logs, upsert result counts). The rule

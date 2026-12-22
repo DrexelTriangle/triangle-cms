@@ -15,7 +15,7 @@ rules:
       cwe: "CWE-89: SQL Injection"
     paths:
       exclude:
-        - "*_test.go"
+        - "**/*_test.go"
     pattern-sources:
       - pattern: $R.URL.Query().Get(...)
       - pattern: $R.FormValue(...)

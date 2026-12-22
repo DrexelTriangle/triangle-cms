@@ -15,7 +15,7 @@ rules:
       category: reliability
     paths:
       exclude:
-        - "*_test.go"
+        - "**/*_test.go"
         # Pre-existing: the OIDC token exchange uses http.DefaultClient. Remove
         # this exclusion once it takes a client with a Timeout.
         - "server/internal/auth/oidc.go"

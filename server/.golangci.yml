@@ -136,11 +136,13 @@ linters:
       - std-error-handling
 
 issues:
-  # Pre-existing findings are not mass-fixed; CI fails only on issues a change
-  # introduces relative to main (~100 at the time of writing: errcheck,
-  # errorlint, rowserrcheck, bodyclose, sqlclosecheck, staticcheck). Run
-  # `golangci-lint run --new-from-merge-base=` (empty) locally to see the full
-  # backlog. Note this also means a push to main itself reports nothing.
-  new-from-merge-base: origin/main
+  # Pre-existing findings are not mass-fixed (~100 at the time of writing:
+  # errcheck, errorlint, rowserrcheck, bodyclose, sqlclosecheck, staticcheck).
+  # CI fails only on issues a change introduces: the golangci-lint action's
+  # only-new-issues diffs a PR against its base and a push against the commit
+  # before it (a config-level new-from-merge-base would make every push to main
+  # a no-op). Locally, compare with main via
+  # `golangci-lint run --new-from-merge-base=origin/main`; plain `run` shows the
+  # whole backlog.
   max-issues-per-linter: 0
   max-same-issues: 0

@@ -20,6 +20,12 @@ func bad(ctx context.Context, logger *slog.Logger, tok, key, sid string) {
 
 	// ruleid: triangle-slog-secret-attribute
 	slog.Info("login", slog.String("password", key))
+
+	// ruleid: triangle-slog-secret-attribute
+	logger.With("refresh_token", tok).Info("refreshed")
+
+	// ruleid: triangle-slog-secret-attribute
+	logger.InfoContext(ctx, "login", slog.Any("client_secret", key))
 }
 
 func good(ctx context.Context, logger *slog.Logger, tok string) {
@@ -34,4 +40,7 @@ func good(ctx context.Context, logger *slog.Logger, tok string) {
 
 	// ok: triangle-slog-secret-attribute
 	slog.Info("tokens counted", "token_count", 3)
+
+	// ok: triangle-slog-secret-attribute
+	logger.With("session_fp", "a1b2c3").Warn("deleting session")
 }
