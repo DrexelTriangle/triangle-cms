@@ -149,6 +149,11 @@ var errArticleSlugLockBusy = errors.New("timed out waiting for the article slug 
 // target row is gone, so the transaction rolls back and the handler answers 404.
 var errArticleNotFound = errors.New("article not found")
 
+var (
+	errArticleArchived  = errors.New("article is in the trash; restore it before editing")
+	errArticleSlugTaken = errors.New("slug is already taken by another article")
+)
+
 // writeArticleWriteError answers for a failed article write transaction and
 // reports whether it wrote anything.
 func writeArticleWriteError(w http.ResponseWriter, err error) bool {
@@ -157,10 +162,83 @@ func writeArticleWriteError(w http.ResponseWriter, err error) bool {
 		return false
 	case errors.Is(err, errArticleNotFound):
 		writeError(w, http.StatusNotFound, "article not found")
+	case errors.Is(err, errArticleArchived), errors.Is(err, errArticleSlugTaken):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, errArticleSlugLockBusy):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
 	return true
+}
+
+// checkArticleEditable refuses an article that is missing or archived. An
+// archived article can be opened and restored but not edited: restoring it
+// would publish whatever was changed while it was out of sight.
+func checkArticleEditable(ctx context.Context, conn interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, target articleTarget, forUpdate bool) error {
+	where, args := target.articleWhere()
+	query := "SELECT `archived_at` IS NOT NULL FROM `articles` WHERE " + where + " LIMIT 1"
+	if forUpdate {
+		query += " FOR UPDATE"
+	}
+	var archived bool
+	err := conn.QueryRowContext(ctx, query, args...).Scan(&archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errArticleNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if archived {
+		return errArticleArchived
+	}
+	return nil
+}
+
+// updateArticleTx runs an edit of one article in one transaction, holding the
+// row so it cannot be archived part way.
+//
+// A rename also holds the lock that create takes on a slug, until after the
+// commit, so no other create or rename can take the slug between the check and
+// the write. A taken slug is refused rather than deduped as create does: the
+// editor typed this one, and storing a different one would leave them looking
+// at a permalink the site does not serve.
+func updateArticleTx(ctx context.Context, conn *sql.DB, target articleTarget, newSlug string, update func(tx *sql.Tx) error) error {
+	if newSlug == "" || newSlug == target.slug {
+		return db.RunArticleWriteTx(ctx, conn, func(tx *sql.Tx) error {
+			if err := checkArticleEditable(ctx, tx, target, true); err != nil {
+				return err
+			}
+			return update(tx)
+		})
+	}
+
+	// One connection throughout, as in insertArticleWithUniqueSlug.
+	lockedConn, err := conn.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer lockedConn.Close()
+	release, err := acquireArticleCreateDBLock(ctx, lockedConn, newSlug)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return db.RunArticleWriteTx(ctx, lockedConn, func(tx *sql.Tx) error {
+		if err := checkArticleEditable(ctx, tx, target, true); err != nil {
+			return err
+		}
+		taken, err := db.ArticleSlugTakenByOther(ctx, tx, newSlug, target.id)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return errArticleSlugTaken
+		}
+		return update(tx)
+	})
 }
 
 func articleCreateDBLockName(candidate string) string {
@@ -264,32 +342,6 @@ func insertArticleWithUniqueSlug(ctx context.Context, conn *sql.DB, body *models
 		return 0, err
 	}
 	return articleID, nil
-}
-
-// rejectTakenSlug answers 409 when a rename would land on a slug another article
-// already holds. Creation dedupes silently because it picked the slug itself; a
-// rename carries a slug the editor typed, and quietly storing a different one
-// would leave them looking at a permalink the site does not serve.
-func rejectTakenSlug(w http.ResponseWriter, r *http.Request, conn *sql.DB, target articleTarget, newSlug string) bool {
-	if newSlug == "" || newSlug == target.slug {
-		return false
-	}
-	// An unresolved target is a slug that matches no article. That is a 404, and
-	// the caller's own write reports it as one; answering 409 here would explain
-	// the wrong problem.
-	if !target.hasID {
-		return false
-	}
-	taken, err := db.ArticleSlugTakenByOther(r.Context(), conn, newSlug, target.id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return true
-	}
-	if taken {
-		writeError(w, http.StatusConflict, "slug is already taken by another article")
-		return true
-	}
-	return false
 }
 
 // publicReadCacheControl bounds how stale a public read may be.
@@ -2594,7 +2646,9 @@ func PostArticles(conn *sql.DB) http.HandlerFunc {
 // @Success 204
 // @Failure 400 {object} models.ErrorResponse
 // @Failure 404 {object} models.ErrorResponse
+// @Failure 409 {object} models.ErrorResponse "The article is archived, or the slug is taken"
 // @Failure 500 {object} models.ErrorResponse
+// @Failure 503 {object} models.ErrorResponse "Another write holds the slug; try again"
 // @Security BearerAuth
 // @Router /v1/articles/{slug} [put]
 func PutArticle(conn *sql.DB) http.HandlerFunc {
@@ -2617,6 +2671,11 @@ func PutArticle(conn *sql.DB) http.HandlerFunc {
 		}
 		unlock := articleEditLocks.Lock(target.lockKey())
 		defer unlock()
+		// Checked again inside the transaction. Here so an archived article gets
+		// this answer and not a complaint about the edit's contents.
+		if writeArticleWriteError(w, checkArticleEditable(r.Context(), conn, target, false)) {
+			return
+		}
 		purge := beginArticlePurge(r.Context(), conn, target.id)
 		var body models.Article
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -2636,9 +2695,6 @@ func PutArticle(conn *sql.DB) http.HandlerFunc {
 		if db.ArticleIsLive(body.Status, body.PublishedAt) && rejectUnpublishedQuizzes(w, r, conn, body.Content) {
 			return
 		}
-		if rejectTakenSlug(w, r, conn, target, strings.TrimSpace(body.Slug)) {
-			return
-		}
 		oldCategories, isActiveArticle, err := loadArticleCategoriesByArchiveState(r.Context(), conn, target, false)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -2646,7 +2702,7 @@ func PutArticle(conn *sql.DB) http.HandlerFunc {
 		}
 		// One transaction: the row, byline, categories index and counts land
 		// together or not at all.
-		err = db.RunArticleWriteTx(r.Context(), conn, func(tx *sql.Tx) error {
+		err = updateArticleTx(r.Context(), conn, target, strings.TrimSpace(body.Slug), func(tx *sql.Tx) error {
 			fields := db.ArticleToDBFields(body)
 			where, whereArgs := target.articleWhere()
 			fields = append(fields, whereArgs...)
@@ -2715,7 +2771,9 @@ func PutArticle(conn *sql.DB) http.HandlerFunc {
 // @Success 204
 // @Failure 400 {object} models.ErrorResponse
 // @Failure 404 {object} models.ErrorResponse
+// @Failure 409 {object} models.ErrorResponse "The article is archived, or the slug is taken"
 // @Failure 500 {object} models.ErrorResponse
+// @Failure 503 {object} models.ErrorResponse "Another write holds the slug; try again"
 // @Security BearerAuth
 // @Router /v1/articles/{slug} [patch]
 func PatchArticle(conn *sql.DB) http.HandlerFunc {
@@ -2737,6 +2795,10 @@ func PatchArticle(conn *sql.DB) http.HandlerFunc {
 		}
 		unlock := articleEditLocks.Lock(target.lockKey())
 		defer unlock()
+		// See PutArticle.
+		if writeArticleWriteError(w, checkArticleEditable(r.Context(), conn, target, false)) {
+			return
+		}
 		purge := beginArticlePurge(r.Context(), conn, target.id)
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -3005,9 +3067,6 @@ func PatchArticle(conn *sql.DB) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "no valid fields to update")
 			return
 		}
-		if rejectTakenSlug(w, r, conn, target, renamedSlug) {
-			return
-		}
 		targetSlug := target.slug
 		if newSlug, ok := body["slug"].(string); ok && strings.TrimSpace(newSlug) != "" {
 			targetSlug = strings.TrimSpace(newSlug)
@@ -3016,7 +3075,7 @@ func PatchArticle(conn *sql.DB) http.HandlerFunc {
 		setArgs = append(setArgs, time.Now().UTC().Format("2006-01-02 15:04:05"))
 		// One transaction: the row, byline, categories index and counts land
 		// together or not at all.
-		err = db.RunArticleWriteTx(r.Context(), conn, func(tx *sql.Tx) error {
+		err = updateArticleTx(r.Context(), conn, target, renamedSlug, func(tx *sql.Tx) error {
 			where, whereArgs := target.articleWhere()
 			result, err := db.Update(r.Context(), tx, "articles", setCols, where, append(append([]any{}, setArgs...), whereArgs...)...)
 			if err != nil {
