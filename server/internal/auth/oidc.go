@@ -6,12 +6,15 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 type OIDCConfig struct {
@@ -41,13 +44,27 @@ func PKCEChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(h[:])
 }
 
+// tokenTimeout bounds one token request, reading the response included. Without
+// it a hung identity provider holds the login, or any request whose session
+// needs a refresh, for as long as the browser is willing to wait.
+const tokenTimeout = 10 * time.Second
+
+var tokenClient = &http.Client{Timeout: tokenTimeout}
+
+// IsTimeout reports whether a token request failed because the identity
+// provider did not answer in time, which says nothing about the token.
+func IsTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 func exchangeTokens(ctx context.Context, tokenURL string, params url.Values) (TokenResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(params.Encode()))
 	if err != nil {
 		return TokenResponse{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := tokenClient.Do(req)
 	if err != nil {
 		return TokenResponse{}, err
 	}
