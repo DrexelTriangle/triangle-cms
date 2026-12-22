@@ -691,3 +691,20 @@ func TestSetPublicReadCache_KeepsExistingVary(t *testing.T) {
 		t.Errorf("Vary %v dropped Accept-Encoding", rec.Header().Values("Vary"))
 	}
 }
+
+func TestAuthorSearchCondition(t *testing.T) {
+	for _, withEmail := range []bool{false, true} {
+		condition, args := authorSearchCondition("jane", withEmail)
+		if got := strings.Contains(condition, "email"); got != withEmail {
+			t.Errorf("withEmail=%v: condition %q", withEmail, condition)
+		}
+		if strings.Count(condition, "?") != len(args) {
+			t.Errorf("withEmail=%v: %d args for %q", withEmail, len(args), condition)
+		}
+		for _, arg := range args {
+			if arg != "%jane%" {
+				t.Errorf("arg = %v, want %%jane%%", arg)
+			}
+		}
+	}
+}

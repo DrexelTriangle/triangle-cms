@@ -91,47 +91,7 @@ func TestRegister_AuthorAndDevelopingStoryRoleGates(t *testing.T) {
 		t.Fatalf("ensure cms_sessions: %v", err)
 	}
 
-	// A role outside the ENUM can't be stored under strict mode, so the
-	// unknown role is written on one connection with sql_mode cleared. It
-	// reads back as '', which stands in for any role that is neither editor
-	// nor admin.
-	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
-	newSession := func(role string) string {
-		t.Helper()
-		c, err := conn.Conn(ctx)
-		if err != nil {
-			t.Fatalf("conn: %v", err)
-		}
-		defer c.Close()
-		if _, err := c.ExecContext(ctx, "SET SESSION sql_mode = ''"); err != nil {
-			t.Fatalf("clear sql_mode: %v", err)
-		}
-		sub := "route-roles-" + role + "-" + suffix
-		res, err := c.ExecContext(ctx,
-			"INSERT INTO cms_users (sub, email, name, role) VALUES (?, ?, ?, ?)",
-			sub, sub+"@example.test", sub, role)
-		if err != nil {
-			t.Fatalf("insert %q user: %v", role, err)
-		}
-		userID, err := res.LastInsertId()
-		if err != nil {
-			t.Fatalf("user id: %v", err)
-		}
-		sid, err := db.GenerateSessionID()
-		if err != nil {
-			t.Fatalf("session id: %v", err)
-		}
-		if err := db.CreateSession(ctx, conn, db.Session{
-			ID: sid, UserID: userID, AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour),
-		}); err != nil {
-			t.Fatalf("create session: %v", err)
-		}
-		t.Cleanup(func() {
-			conn.ExecContext(ctx, "DELETE FROM cms_sessions WHERE id = ?", sid)
-			conn.ExecContext(ctx, "DELETE FROM cms_users WHERE id = ?", userID)
-		})
-		return sid
-	}
+	newSession := sessionMaker(t, conn)
 	editor := newSession("editor")
 	admin := newSession("admin")
 	unknown := newSession("viewer")
@@ -175,5 +135,54 @@ func TestRegister_AuthorAndDevelopingStoryRoleGates(t *testing.T) {
 				t.Fatalf("expected the gate to pass (handler 400), got %d", code)
 			}
 		})
+	}
+}
+
+// sessionMaker returns a func that stores a user with the given role and a
+// live session for them, and answers with the session id.
+//
+// A role outside the ENUM can't be stored under strict mode, so the
+// unknown role is written on one connection with sql_mode cleared. It
+// reads back as ”, which stands in for any role that is neither editor
+// nor admin.
+func sessionMaker(t *testing.T, conn *sql.DB) func(role string) string {
+	t.Helper()
+	ctx := context.Background()
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	return func(role string) string {
+		t.Helper()
+		c, err := conn.Conn(ctx)
+		if err != nil {
+			t.Fatalf("conn: %v", err)
+		}
+		defer c.Close()
+		if _, err := c.ExecContext(ctx, "SET SESSION sql_mode = ''"); err != nil {
+			t.Fatalf("clear sql_mode: %v", err)
+		}
+		sub := "route-roles-" + role + "-" + suffix
+		res, err := c.ExecContext(ctx,
+			"INSERT INTO cms_users (sub, email, name, role) VALUES (?, ?, ?, ?)",
+			sub, sub+"@example.test", sub, role)
+		if err != nil {
+			t.Fatalf("insert %q user: %v", role, err)
+		}
+		userID, err := res.LastInsertId()
+		if err != nil {
+			t.Fatalf("user id: %v", err)
+		}
+		sid, err := db.GenerateSessionID()
+		if err != nil {
+			t.Fatalf("session id: %v", err)
+		}
+		if err := db.CreateSession(ctx, conn, db.Session{
+			ID: sid, UserID: userID, AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+		t.Cleanup(func() {
+			conn.ExecContext(ctx, "DELETE FROM cms_sessions WHERE id = ?", sid)
+			conn.ExecContext(ctx, "DELETE FROM cms_users WHERE id = ?", userID)
+		})
+		return sid
 	}
 }

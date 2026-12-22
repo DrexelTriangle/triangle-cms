@@ -605,7 +605,9 @@ function EditAuthorModal({ author, onClose, onUpdated }: { author: Author; onClo
         setDisplayName(data.display_name)
         setFirstName(data.first_name ?? "")
         setLastName(data.last_name ?? "")
-        setEmail(data.email ?? "")
+        // The API leaves email out of a signed-out response, and saving replaces
+        // the whole author, so keep the list's copy rather than blanking it.
+        setEmail(data.email ?? author.email ?? "")
         setSlug(data.slug)
       })
       .catch((err) => {
@@ -618,7 +620,7 @@ function EditAuthorModal({ author, onClose, onUpdated }: { author: Author; onClo
     return () => {
       cancelled = true
     }
-  }, [apiFetch, author.slug])
+  }, [apiFetch, author.slug, author.email])
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()

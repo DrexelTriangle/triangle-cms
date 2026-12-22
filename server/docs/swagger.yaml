@@ -2556,6 +2556,7 @@ paths:
       - auth
   /v1/authors:
     get:
+      description: The email field is returned to signed-in editors only.
       parameters:
       - default: 20
         description: Max results
@@ -2570,7 +2571,8 @@ paths:
         in: query
         name: article_id
         type: integer
-      - description: Filter by display name, login, or email (substring match)
+      - description: Filter by display name or login (substring match). Editors also
+          match on email.
         in: query
         name: search
         type: string
@@ -2662,6 +2664,7 @@ paths:
       tags:
       - authors
     get:
+      description: The email field is returned to signed-in editors only.
       parameters:
       - description: Author slug
         in: path

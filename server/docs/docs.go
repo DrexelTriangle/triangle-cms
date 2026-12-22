@@ -874,6 +874,7 @@ const docTemplate = `{
         },
         "/v1/authors": {
             "get": {
+                "description": "The email field is returned to signed-in editors only.",
                 "produces": [
                     "application/json"
                 ],
@@ -903,7 +904,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Filter by display name, login, or email (substring match)",
+                        "description": "Filter by display name or login (substring match). Editors also match on email.",
                         "name": "search",
                         "in": "query"
                     },
@@ -994,6 +995,7 @@ const docTemplate = `{
         },
         "/v1/authors/{slug}": {
             "get": {
+                "description": "The email field is returned to signed-in editors only.",
                 "produces": [
                     "application/json"
                 ],

@@ -54,7 +54,7 @@ func Register(mux *http.ServeMux, conn *sql.DB, verifier *oidc.IDTokenVerifier, 
 	}
 
 	mux.Handle("GET /v1/authors", optionalAuth(handlers.GetAuthors(conn)))
-	mux.Handle("GET /v1/authors/{slug}", handlers.GetAuthor(conn))
+	mux.Handle("GET /v1/authors/{slug}", optionalAuth(handlers.GetAuthor(conn)))
 	mux.Handle("GET /v1/authors/{slug}/articles", optionalAuth(handlers.GetAuthorArticles(conn)))
 
 	mux.Handle("GET /v1/articles", optionalAuth(handlers.GetArticles(conn)))
