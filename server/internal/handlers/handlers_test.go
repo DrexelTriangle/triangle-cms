@@ -692,6 +692,23 @@ func TestSetPublicReadCache_KeepsExistingVary(t *testing.T) {
 	}
 }
 
+// The page has to be cut before the byline join, or every author is counted.
+func TestAuthorListQueryLimitsBeforeCounting(t *testing.T) {
+	query := authorListQuery([]string{"a.`archived_at` IS NULL"}, "display_name", "desc", 25, 50)
+
+	page, count, ok := strings.Cut(query, "LEFT JOIN")
+	if !ok || !strings.Contains(page, "LIMIT 25 OFFSET 50") {
+		t.Fatalf("the page is not selected before the join:\n%s", query)
+	}
+	if strings.Contains(count, "LIMIT") {
+		t.Errorf("the limit is applied again after counting:\n%s", query)
+	}
+	const order = "ORDER BY a.`display_name` DESC, a.`id`"
+	if !strings.Contains(page, order) || !strings.HasSuffix(count, order) {
+		t.Errorf("both levels should %s:\n%s", order, query)
+	}
+}
+
 func TestAuthorSearchCondition(t *testing.T) {
 	for _, withEmail := range []bool{false, true} {
 		condition, args := authorSearchCondition("jane", withEmail)
