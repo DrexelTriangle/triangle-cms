@@ -338,6 +338,13 @@ func (p *Purger) flush(ctx context.Context, requeue bool) {
 
 	var failed, purged []string
 	for start := 0; start < len(urls); start += BatchSize {
+		if ctx.Err() != nil {
+			// Shutting down mid-flush: don't fire the remaining batches at a
+			// cancelled context; requeue them for drainOnShutdown, which sends
+			// with a fresh deadline.
+			failed = append(failed, urls[start:]...)
+			break
+		}
 		batch := urls[start:min(start+BatchSize, len(urls))]
 		err := p.send(ctx, batch)
 		if err != nil && retryable(err) && ctx.Err() == nil {
@@ -359,7 +366,10 @@ func (p *Purger) flush(ctx context.Context, requeue bool) {
 		slog.Info("cdn purge sent", "urls", len(batch))
 		purged = append(purged, batch...)
 	}
-	if requeue && len(failed) > 0 && ctx.Err() == nil {
+	// Requeue even when ctx is cancelled: Run's ctx is only cancelled at
+	// shutdown, and drainOnShutdown flushes the queue right after. Skipping the
+	// requeue then lost every URL of a flush caught mid-send or mid-backoff.
+	if requeue && len(failed) > 0 {
 		p.Enqueue(failed...)
 	}
 	// Not on the shutdown drain: the process is exiting.

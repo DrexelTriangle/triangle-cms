@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -556,13 +555,8 @@ func TestSynctestShutdown(t *testing.T) {
 // A deploy that lands while a flush is in progress must not lose that flush:
 // Run's own comment promises the shutdown "does not swallow the last save".
 func TestSynctestShutdownMidFlushLosesNothing(t *testing.T) {
-	if os.Getenv("SYNCTEST_KNOWN_BUGS") == "" {
-		t.Skip("known bug: a shutdown during an in-progress flush drops its URLs. flush() takes the whole queue, " +
-			"the cancelled ctx fails the in-flight batch and every later one, and the requeue is skipped because " +
-			"ctx.Err() != nil; drainOnShutdown then finds the queue empty. Same if ctx ends during the 2s retry " +
-			"backoff. Set SYNCTEST_KNOWN_BUGS=1 to run it.")
-	}
-
+	// Regression test: flush() used to skip the requeue once ctx was cancelled,
+	// so a shutdown mid-send or mid-backoff lost every URL of that flush.
 	for _, c := range []struct {
 		name string
 		// cancel ends Run's context at the right moment and returns once it has.
