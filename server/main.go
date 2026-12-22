@@ -169,6 +169,12 @@ func main() {
 	if err := database.EnsureArticleAuthorsIndex(context.Background(), db); err != nil {
 		slog.Error("failed to index article authors; byline lookups scan the join table", "error", err)
 	}
+	if err := database.EnsureArticlesByAuthorIndex(context.Background(), db); err != nil {
+		slog.Error("failed to index articles by author; author pages and the author list are slow", "error", err)
+	}
+	if err := database.EnsureAuthorsLoginIndex(context.Background(), db); err != nil {
+		slog.Error("failed to index author slugs; author pages scan the tables", "error", err)
+	}
 	if err := database.EnsureArticlesBreakingNewsIndex(context.Background(), db); err != nil {
 		slog.Error("failed to index breaking-news articles; the homepage banner lookup scans the table", "error", err)
 	}

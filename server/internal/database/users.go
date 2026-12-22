@@ -108,6 +108,41 @@ func EnsureArticleAuthorsIndex(ctx context.Context, conn *sql.DB) error {
 	return err
 }
 
+// EnsureArticlesByAuthorIndex indexes the join table from the author's side.
+//
+// idx_articles_authors_article starts with the article, so it cannot answer
+// "which articles did this author write": GET /v1/authors compared every author
+// with every link to count them, and an author's page walked the whole corpus.
+// Together with idx_authors_login, an author's page reads only that author's
+// articles. articles_id rides along so the index covers the join.
+//
+// The build is online, but it needs a brief exclusive lock at each end, and
+// while it waits for one behind a long transaction it blocks every new reader of
+// the table. WAIT 5 gives up instead of holding the site's bylines hostage; the
+// next start tries again. When the index is already there nothing waits, so
+// both slots can run this on every start.
+func EnsureArticlesByAuthorIndex(ctx context.Context, conn *sql.DB) error {
+	_, err := conn.ExecContext(ctx, `
+		ALTER TABLE articles_authors WAIT 5
+		ADD INDEX IF NOT EXISTS idx_articles_authors_author (`+"`author_id`, `articles_id`"+`)
+	`)
+	return err
+}
+
+// EnsureAuthorsLoginIndex indexes the column authors are addressed by: `login`
+// is the slug in every /author/ URL.
+//
+// Not UNIQUE, for the reason EnsureArticlesSlugIndex gives: the rows come from
+// the ETL, and a duplicate must not stop the index from being built. WAIT 5 is
+// explained on EnsureArticlesByAuthorIndex.
+func EnsureAuthorsLoginIndex(ctx context.Context, conn *sql.DB) error {
+	_, err := conn.ExecContext(ctx, `
+		ALTER TABLE authors WAIT 5
+		ADD INDEX IF NOT EXISTS idx_authors_login (`+"`login`"+`)
+	`)
+	return err
+}
+
 // EnsureArticlesSearchIndex adds the FULLTEXT indexes public search ranks on.
 //
 // Two indexes, not one: the combined index answers "does this article match at
