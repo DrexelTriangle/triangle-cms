@@ -34,6 +34,20 @@ jobs:
         run: go test -race ./...
       - name: Vet
         run: go vet ./...
+      # `go test` above runs each fuzz target's seeds only. On a PR, also
+      # mutate every FuzzXxx (the parsers of request, import and content
+      # input) for 20s each. A crasher is uploaded below; commit it under the
+      # package's testdata/fuzz/FuzzXxx/ so plain `go test` replays it.
+      - name: Fuzz
+        if: github.event_name == 'pull_request'
+        run: FUZZTIME=20s scripts/fuzz-all.sh
+      - name: Upload fuzz crashers
+        if: failure() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashers
+          path: server/internal/**/testdata/fuzz/
+          if-no-files-found: ignore
 
   frontend:
     runs-on: ubuntu-latest
