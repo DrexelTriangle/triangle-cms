@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -155,12 +156,7 @@ func main() {
 	defer activityStore.Close()
 	activity.SetDefaultStore(activityStore)
 
-	// Trace ids go on stdout lines only, not into the activity store's rows.
-	logger := slog.New(activity.NewTeeHandler(
-		telemetry.NewLogHandler(slog.NewJSONHandler(os.Stdout, nil)),
-		activity.NewStoreHandler(activityStore, nil),
-	)).With("service", "cms")
-	slog.SetDefault(logger)
+	slog.SetDefault(newRootLogger(os.Stdout, activity.NewStoreHandler(activityStore, nil)))
 
 	if err := database.EnsureArticlesSchema(context.Background(), db); err != nil {
 		slog.Error("failed to migrate articles schema", "error", err)
@@ -862,4 +858,14 @@ func logSlackModerationState(notifier slack.Notifier) {
 		slog.Warn("Slack classified moderation disabled: neither " + slackWebhookURLEnv + " nor " +
 			slackSigningSecretEnv + " is set; submissions wait in the CMS queue")
 	}
+}
+
+// newRootLogger is the process logger: JSON lines on stdout carrying trace_id
+// and span_id when the record's context has a span, teed to store (the
+// activity store), whose rows deliberately get no trace ids.
+func newRootLogger(stdout io.Writer, store slog.Handler) *slog.Logger {
+	return slog.New(activity.NewTeeHandler(
+		telemetry.NewLogHandler(slog.NewJSONHandler(stdout, nil)),
+		store,
+	)).With("service", "cms")
 }

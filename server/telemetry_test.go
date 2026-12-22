@@ -16,6 +16,47 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// The process logger is what links stdout logs to traces: with a span in the
+// context its lines carry trace_id/span_id, without one they don't, and the
+// tee still reaches the second handler (the activity store in production).
+func TestRootLoggerCarriesTraceIDs(t *testing.T) {
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+	t.Cleanup(telemetry.Install(tp))
+
+	var out, store bytes.Buffer
+	logger := newRootLogger(&out, slog.NewJSONHandler(&store, nil))
+
+	ctx, span := tp.Tracer("test").Start(t.Context(), "op")
+	logger.InfoContext(ctx, "with span")
+	span.End()
+	logger.InfoContext(t.Context(), "without span")
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("stdout lines = %q", out.String())
+	}
+	var with, without map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &with); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &without); err != nil {
+		t.Fatal(err)
+	}
+	if with["trace_id"] != span.SpanContext().TraceID().String() || with["span_id"] != span.SpanContext().SpanID().String() {
+		t.Fatalf("line with span = %v, want trace_id/span_id of %v", with, span.SpanContext())
+	}
+	if with["service"] != "cms" {
+		t.Fatalf("service attr missing: %v", with)
+	}
+	if _, ok := without["trace_id"]; ok {
+		t.Fatalf("line without span has a trace_id: %v", without)
+	}
+	if strings.Count(store.String(), "\n") != 2 || strings.Contains(store.String(), "trace_id") {
+		t.Fatalf("store handler got %q, want both records and no trace ids", store.String())
+	}
+}
+
 // TestServerHandlerTracesRequestEndToEnd sends a request through the real
 // middleware stack (serverHandler) with tracing on: the gateway's traceparent
 // is continued, the server span is named by route pattern, an outgoing call

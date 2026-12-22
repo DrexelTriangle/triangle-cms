@@ -81,8 +81,10 @@ func TestInitWithoutEndpointInstallsNothing(t *testing.T) {
 
 func TestInitDisabledFlags(t *testing.T) {
 	for name, env := range map[string][2]string{
-		"sdk disabled":  {"OTEL_SDK_DISABLED", "true"},
-		"exporter none": {"OTEL_TRACES_EXPORTER", "none"},
+		"sdk disabled": {"OTEL_SDK_DISABLED", "true"},
+		// The spec makes boolean env vars case-insensitive.
+		"sdk disabled, upper case": {"OTEL_SDK_DISABLED", " TRUE "},
+		"exporter none":            {"OTEL_TRACES_EXPORTER", "none"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			clearOTelEnv(t)
@@ -104,11 +106,19 @@ func TestInitRejectsGRPC(t *testing.T) {
 	restoreGlobals(t)
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4317")
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
-	if _, err := Init(context.Background()); err == nil {
+	shutdown, err := Init(context.Background())
+	if err == nil {
 		t.Fatal("Init accepted the grpc protocol")
 	}
 	if Enabled() {
 		t.Fatal("tracing enabled after a failed Init")
+	}
+	// main defers the shutdown func unconditionally; a nil one would panic on exit.
+	if shutdown == nil {
+		t.Fatal("Init returned a nil shutdown func with its error")
+	}
+	if err := shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown after a failed Init: %v", err)
 	}
 }
 
