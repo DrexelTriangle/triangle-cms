@@ -421,6 +421,15 @@ func TestArticleSearchHybrid_Paginates(t *testing.T) {
 	if first[0].Slug == second[0].Slug || first[1].Slug == second[0].Slug {
 		t.Error("the second page repeats a result from the first")
 	}
+
+	// The offset comes straight from the query string.
+	negative, err := SearchArticlesHybrid(ctx, conn, "senate budget", testVector(0), 2, -1)
+	if err != nil {
+		t.Fatalf("hybrid search at a negative offset: %v", err)
+	}
+	if len(negative) != 2 || negative[0].Slug != first[0].Slug {
+		t.Errorf("a negative offset returned %d results, want the first page", len(negative))
+	}
 }
 
 // GetRelatedArticlesBySlug also loads authors, which the embeddings fixture
