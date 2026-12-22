@@ -8,6 +8,8 @@ source, and the problems that turned up while working it out.
 | [`contract.txt`](contract.txt) | One line per route and job: who may call it, which tables it writes and whether in a transaction, and what it sets off (cache purge, mail, sidecars, activity log). | generated; `-check` fails when it differs from the code |
 | [`findings.md`](findings.md) | Problems that are still open, and the PRs that fix the others. | by hand: delete a row when its fix merges |
 | [`state-machines.md`](state-machines.md) | Articles, media and sessions: states, transitions, open races. | by hand; delete it if no specs get written |
+| [`cuts.md`](cuts.md) | Code to remove and speed work, with what each is worth and what is waiting on a decision. | by hand: delete a row when it ships or is turned down |
+| [`telemetry.md`](telemetry.md) | Two weeks of production traffic from December 2026, the "before" for the speed work. | never: it is a dated snapshot |
 
 ## Using the contract
 
