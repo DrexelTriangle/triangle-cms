@@ -37,14 +37,8 @@ func TestBuildOrderLimit_UnsupportedAuthorSortByIgnored(t *testing.T) {
 	}
 }
 
-func TestGetRelatedArticlesBySlug_Validation(t *testing.T) {
-	ctx := context.Background()
-
-	if _, err := GetRelatedArticlesBySlug(ctx, nil, "", 5); err == nil {
-		t.Fatal("expected error for empty slug")
-	}
-
-	if _, err := GetRelatedArticlesBySlug(ctx, nil, "some-slug", 0); err == nil {
+func TestGetRelatedArticles_Validation(t *testing.T) {
+	if _, err := GetRelatedArticles(context.Background(), nil, 1, 0); err == nil {
 		t.Fatal("expected error for non-positive k")
 	}
 }

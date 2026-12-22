@@ -244,8 +244,12 @@ func buildVectorNeighbourQuery(limit int) string {
 }
 
 // buildRelatedNeighbourQuery ranks live articles against a stored article's own
-// vector, and leaves that article out. It takes the article id twice: once to
-// read its vector, once to exclude it.
+// vector, and leaves that article out. It takes the article id three times: to
+// read its vector, to check it has one, and to exclude it.
+//
+// Without that check a missing vector makes every distance NULL, and the
+// "nearest" articles are arbitrary. The optimizer settles it before the scan,
+// so an article with no vector costs two primary key lookups.
 //
 // The vector is read by a subquery rather than passed in: VEC_ToText is lossy
 // (no production vector survives a VEC_FromText round trip byte for byte), and
@@ -276,13 +280,15 @@ func vectorNeighbourQuery(target string, limit int, excludeSource bool) string {
 	//
 	// An article is its own nearest neighbour, so excluding it costs one extra
 	// row of over-fetch.
-	scan, exclude := limit*vectorOverFetch, ""
+	scan, hasVector, exclude := limit*vectorOverFetch, "", ""
 	if excludeSource {
-		scan, exclude = scan+1, "AND a.`id` <> ? "
+		scan++
+		hasVector = "WHERE EXISTS (SELECT 1 FROM article_embeddings WHERE `article_id` = ?) "
+		exclude = "AND a.`id` <> ? "
 	}
 	return "SELECT a.`id` FROM (" +
 		"SELECT `article_id`, VEC_DISTANCE_EUCLIDEAN(`embedding`, " + target + ") AS `d` " +
-		"FROM article_embeddings ORDER BY `d` LIMIT " + strconv.Itoa(scan) +
+		"FROM article_embeddings " + hasVector + "ORDER BY `d` LIMIT " + strconv.Itoa(scan) +
 		") AS nn " +
 		"JOIN articles AS a ON a.id = nn.article_id " +
 		"WHERE a.`pub_date` IS NOT NULL AND a.`pub_date` <= UTC_TIMESTAMP() AND a.`archived_at` IS NULL " +
