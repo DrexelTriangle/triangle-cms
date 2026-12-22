@@ -513,15 +513,6 @@ type PollOptionRequest struct {
 	Option string `json:"option"`
 }
 
-type PollOptionRenameRequest struct {
-	OldOption string `json:"old_option"`
-	NewOption string `json:"new_option"`
-}
-
-type PollTitleRequest struct {
-	Title string `json:"title"`
-}
-
 type PollCountsResponse struct {
 	Counts map[string]int64 `json:"counts"`
 }

@@ -72,6 +72,47 @@ func TestRegister_ReadEndpointsPublicWithVerifier(t *testing.T) {
 	}
 }
 
+// The single-poll reads and the vote route stay public for the website. The
+// matching writes are gone; editors use /v1/polls. A 405 means no handler is
+// registered for the method.
+func TestRegister_SinglePollRoutes(t *testing.T) {
+	conn, err := sql.Open("mysql", "u:p@tcp(127.0.0.1:1)/db")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer conn.Close()
+
+	mux := http.NewServeMux()
+	Register(mux, conn, testVerifier(), auth.OIDCConfig{}, nil, nil, nil, nil, "", nil)
+
+	cases := []struct {
+		method, path string
+		want         int
+	}{
+		// The database address is dead, so a 500 means the handler ran.
+		{http.MethodGet, "/v1/poll", http.StatusInternalServerError},
+		{http.MethodGet, "/v1/poll/title", http.StatusInternalServerError},
+		{http.MethodGet, "/v1/poll/options", http.StatusInternalServerError},
+		{http.MethodPost, "/v1/poll", http.StatusInternalServerError},
+
+		{http.MethodPatch, "/v1/poll/title", http.StatusMethodNotAllowed},
+		{http.MethodPost, "/v1/poll/options", http.StatusMethodNotAllowed},
+		{http.MethodPatch, "/v1/poll/options", http.StatusMethodNotAllowed},
+		{http.MethodDelete, "/v1/poll/options", http.StatusMethodNotAllowed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("poll=Yes"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("got %d, want %d: %s", rec.Code, tc.want, rec.Body)
+			}
+		})
+	}
+}
+
 func TestRegister_SettingsWriteEndpointsGated(t *testing.T) {
 	verifier := oidc.NewVerifier("https://issuer.example", nil, &oidc.Config{
 		ClientID:          "test",

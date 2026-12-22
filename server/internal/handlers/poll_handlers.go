@@ -19,8 +19,8 @@ import (
 // Poll handlers come in two layers.
 //
 // /v1/poll/* is the original single-poll API. The public site is built against
-// it and its response shapes are frozen; it now reads and writes whichever poll
-// is currently active rather than a global bag of counts.
+// it and its response shapes are frozen; it reads, and votes on, whichever poll
+// is currently active. Editing goes through /v1/polls.
 //
 // /v1/polls/* is the poll archive: real poll records with questions, run dates
 // and preserved results.
@@ -141,180 +141,6 @@ func GetPollTitle(conn *sql.DB) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, models.PollTitleResponse{Title: poll.Question})
-	})
-}
-
-// @Summary Update poll title
-// @Tags poll
-// @Accept json
-// @Produce json
-// @Param body body models.PollTitleRequest true "Poll title update"
-// @Success 200 {object} models.PollTitleResponse
-// @Failure 400 {object} models.ErrorResponse
-// @Failure 404 {object} models.ErrorResponse
-// @Failure 500 {object} models.ErrorResponse
-// @Security BearerAuth
-// @Router /v1/poll/title [patch]
-func PatchPollTitle(conn *sql.DB) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body models.PollTitleRequest
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON")
-			return
-		}
-		title := strings.TrimSpace(body.Title)
-		if title == "" {
-			writeError(w, http.StatusBadRequest, "poll title is required")
-			return
-		}
-		if len(title) > maxPollQuestionLen {
-			writeError(w, http.StatusBadRequest, "poll title too long")
-			return
-		}
-
-		poll, err := db.GetActivePoll(r.Context(), conn)
-		if errors.Is(err, db.ErrNoActivePoll) {
-			writeError(w, http.StatusNotFound, "no active poll to rename")
-			return
-		}
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Failed to update poll title")
-			return
-		}
-		if err := db.UpdatePoll(r.Context(), conn, poll.ID, &title, nil, nil, nil, false, false); err != nil {
-			writeError(w, http.StatusInternalServerError, "Failed to update poll title")
-			return
-		}
-
-		// Keep the legacy cms_settings row in step so a rollback to the previous
-		// binary still shows the current question.
-		_ = db.SetPollTitle(r.Context(), conn, title)
-
-		activity.LogRequest(r, "poll_updated", fmt.Sprintf("Poll title: %s", title))
-		writeJSON(w, http.StatusOK, models.PollTitleResponse{Title: title})
-	})
-}
-
-// @Summary Add poll option
-// @Tags poll
-// @Accept json
-// @Param body body models.PollOptionRequest true "Poll option"
-// @Success 201
-// @Failure 400 {object} models.ErrorResponse
-// @Failure 404 {object} models.ErrorResponse
-// @Failure 409 {object} models.ErrorResponse
-// @Security BearerAuth
-// @Router /v1/poll/options [post]
-func PostPollOption(conn *sql.DB) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body models.PollOptionRequest
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON")
-			return
-		}
-		option := strings.TrimSpace(body.Option)
-		if !validPollOption(option) {
-			writeError(w, http.StatusBadRequest, "invalid poll option")
-			return
-		}
-
-		poll, err := activePollOr404(w, r, conn)
-		if poll == nil {
-			return
-		}
-		if _, err = db.AddPollOption(r.Context(), conn, poll.ID, option); err != nil {
-			writeError(w, http.StatusConflict, "poll option already exists")
-			return
-		}
-		activity.LogRequest(r, "poll_updated", fmt.Sprintf("Added poll option: %s", option))
-		w.WriteHeader(http.StatusCreated)
-	})
-}
-
-// @Summary Rename poll option
-// @Tags poll
-// @Accept json
-// @Param body body models.PollOptionRenameRequest true "Poll option rename"
-// @Success 204
-// @Failure 400 {object} models.ErrorResponse
-// @Failure 404 {object} models.ErrorResponse
-// @Failure 409 {object} models.ErrorResponse
-// @Security BearerAuth
-// @Router /v1/poll/options [patch]
-func PatchPollOption(conn *sql.DB) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body models.PollOptionRenameRequest
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON")
-			return
-		}
-		oldOption := strings.TrimSpace(body.OldOption)
-		newOption := strings.TrimSpace(body.NewOption)
-		if !validPollOption(oldOption) || !validPollOption(newOption) {
-			writeError(w, http.StatusBadRequest, "invalid poll option")
-			return
-		}
-
-		poll, _ := activePollOr404(w, r, conn)
-		if poll == nil {
-			return
-		}
-		optionID, ok := findOptionID(poll, oldOption)
-		if !ok {
-			writeError(w, http.StatusNotFound, "poll option not found")
-			return
-		}
-		if err := db.RenamePollOption(r.Context(), conn, poll.ID, optionID, newOption); err != nil {
-			writeError(w, http.StatusConflict, "unable to rename poll option")
-			return
-		}
-		activity.LogRequest(r, "poll_updated", fmt.Sprintf("Renamed poll option: %s → %s", oldOption, newOption))
-		w.WriteHeader(http.StatusNoContent)
-	})
-}
-
-// @Summary Delete poll option
-// @Tags poll
-// @Accept json
-// @Param body body models.PollOptionRequest true "Poll option"
-// @Success 204
-// @Failure 400 {object} models.ErrorResponse
-// @Failure 404 {object} models.ErrorResponse
-// @Failure 500 {object} models.ErrorResponse
-// @Security BearerAuth
-// @Router /v1/poll/options [delete]
-func DeletePollOption(conn *sql.DB) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body models.PollOptionRequest
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON")
-			return
-		}
-		option := strings.TrimSpace(body.Option)
-		if !validPollOption(option) {
-			writeError(w, http.StatusBadRequest, "invalid poll option")
-			return
-		}
-
-		poll, _ := activePollOr404(w, r, conn)
-		if poll == nil {
-			return
-		}
-		optionID, ok := findOptionID(poll, option)
-		if !ok {
-			writeError(w, http.StatusNotFound, "poll option not found")
-			return
-		}
-		if err := db.DeletePollOption(r.Context(), conn, poll.ID, optionID); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeError(w, http.StatusNotFound, "poll option not found")
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "unable to delete poll option")
-			return
-		}
-		activity.LogRequest(r, "poll_updated", fmt.Sprintf("Deleted poll option: %s", option))
-		w.WriteHeader(http.StatusNoContent)
 	})
 }
 
@@ -559,15 +385,8 @@ func PatchPollRecord(conn *sql.DB) http.Handler {
 			writeError(w, http.StatusInternalServerError, "Failed to load poll")
 			return
 		}
-		// The legacy cms_settings title tracks whatever is on the site. A poll
-		// queued behind a start date must not claim it early, or a rollback to
-		// the previous binary would show a question readers cannot vote on.
-		liveID := livePollID(r, conn)
-		if poll.ID == liveID {
-			_ = db.SetPollTitle(r.Context(), conn, poll.Question)
-		}
 		activity.LogRequest(r, "poll_updated", fmt.Sprintf("Updated poll #%d: %s", id, poll.Question))
-		writeJSON(w, http.StatusOK, models.PollResponse{Poll: pollView(*poll, liveID)})
+		writeJSON(w, http.StatusOK, models.PollResponse{Poll: pollView(*poll, livePollID(r, conn))})
 	})
 }
 
@@ -781,30 +600,6 @@ func countsOf(p *db.Poll) map[string]int64 {
 		counts[opt.Name] = opt.VoteCount
 	}
 	return counts
-}
-
-func findOptionID(p *db.Poll, name string) (int64, bool) {
-	for _, opt := range p.Options {
-		if opt.Name == name {
-			return opt.ID, true
-		}
-	}
-	return 0, false
-}
-
-// activePollOr404 writes the error response itself and returns nil when there
-// is no active poll, so callers can bail with a single nil check.
-func activePollOr404(w http.ResponseWriter, r *http.Request, conn *sql.DB) (*db.Poll, error) {
-	poll, err := db.GetActivePoll(r.Context(), conn)
-	if errors.Is(err, db.ErrNoActivePoll) {
-		writeError(w, http.StatusNotFound, "no active poll")
-		return nil, err
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to load active poll")
-		return nil, err
-	}
-	return poll, nil
 }
 
 func pollIDParam(r *http.Request, name string) (int64, error) {
