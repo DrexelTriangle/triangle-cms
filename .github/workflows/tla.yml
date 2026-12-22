@@ -1,0 +1,52 @@
+name: TLA+ specs
+
+# Re-runs TLC when a spec, or a Go file that a spec describes, changes. The Go
+# files are listed because editing one is the moment to ask whether its spec
+# still matches; TLC itself never reads them. Keep the list in step with "What
+# each spec covers" in docs/model/tla/README.md.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/tla.yml
+      - docs/model/tla/**
+      - server/internal/newsletter/worker.go
+      - server/internal/newsletter/slot.go
+      - server/internal/database/newsletter_send.go
+      - server/internal/mailer/gmail.go
+      - server/internal/embeddings/reconciler.go
+      - server/internal/database/article_embeddings.go
+      - server/internal/handlers/handlers.go
+      - server/internal/database/taxonomy.go
+      - server/internal/database/scheduling.go
+      - server/internal/handlers/cdn_purge.go
+      - server/internal/database/quiz_references.go
+      - server/internal/middleware/auth.go
+      - server/internal/database/sessions.go
+      - server/internal/database/polls.go
+      - server/internal/handlers/slack.go
+      - server/internal/handlers/classifieds.go
+      - server/internal/database/classifieds.go
+  workflow_dispatch:
+
+concurrency:
+  group: tla-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tlc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      # Downloads the TLA+ tools and checks their SHA-256 before using them.
+      - name: Every spec gives its expected result
+        run: docs/model/tla/check.sh
+      - name: Remind that this does not check the Go code
+        run: echo "::notice::This checks the specs, not the Go code. If this PR changes a function listed in docs/model/tla/README.md, update its spec too."

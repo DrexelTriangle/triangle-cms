@@ -64,10 +64,9 @@ Nothing removes expired sessions whose browser never comes back.
 
 **Still open:** two requests can renew one session at the same time (S11).
 
-## Would a TLA+ spec help?
+## TLA+ specs
 
-Probably not for these three. After #285, #287 and #288 the article steps are
-single statements or transactions, and #285 and #287 test them against a real
-database with concurrent writers. What is left (S7, S8, S10, S11) is known, and
-each needs a fix and a test that runs the two steps in the bad order. A spec
-would describe the same race again without checking the Go code.
+[`tla/`](tla/README.md) has specs of the scheduler, the section counts and
+session renewal, and of four areas not described here. Media has none. S7, S8
+and S10 need a fix and a test that runs the two steps in the bad order, not a
+spec.

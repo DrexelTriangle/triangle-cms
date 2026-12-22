@@ -42,3 +42,8 @@ of the CI -> Publish -> Deploy chain: no `packages` permission, no slot, never o
 the self-hosted runner. Swagger UI's assets are vendored
 into the artifact at build time from a pinned `swagger-ui-dist`, so the published
 page loads nothing from a third-party CDN at runtime.
+
+`tla.yml` runs `docs/model/tla/check.sh` on pull requests that change the specs
+or a Go file they model. It checks the specs, not the Go code; see
+[`docs/model/tla/README.md`](../../docs/model/tla/README.md). It is skipped on
+other PRs, so do not make it a required check.
