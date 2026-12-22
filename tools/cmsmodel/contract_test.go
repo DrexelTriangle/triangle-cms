@@ -27,6 +27,10 @@ POST /mixed | public | articles | authors | -
 POST /no-tx | public | - | articles, authors | -
 POST /ddl | public | - | articles (DDL) | -
 
+## Middleware (what a route behind it may also do)
+
+middleware.RequireAdmin | - | - | sessions | -
+
 ## Background jobs
 
 database.Sweep | - | - | sessions | -

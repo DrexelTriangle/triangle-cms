@@ -47,6 +47,11 @@ cannot read, rather than leaving it out.
 - **It sees that a purge happens, not which pages.** The same goes for
   conditions: a check inside a handler, such as the role check on article
   writes, is not visible.
+- **Middleware has its own section.** A route's line leaves out what its
+  middleware does: the login check can renew or delete a session, on public
+  pages too.
+- **A database handle that a function returns as an interface** is not
+  recognised, so a write through it inside a transaction would look safe.
 - **`?` as a table** means the SQL is built in a way the tool cannot read.
 - **The activity log** goes through `slog`, which the call graph cannot follow,
   so calls to `activity.LogRequest` are recognised by name.

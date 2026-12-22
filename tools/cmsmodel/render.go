@@ -56,15 +56,24 @@ func RenderContract(m *Model) []byte {
 		}
 		b.WriteString(line(r.Method+" "+r.Path, auth, r.Reach))
 	}
-	b.WriteString("\n## Background jobs\n\n")
-	for _, r := range m.Background {
-		if l := line(jobName(r), "-", r.Reach); !strings.HasSuffix(l, "| - | - | -\n") { // it only reads
-			b.WriteString(l)
+	roots := func(rs []*Root) {
+		for _, r := range rs {
+			if l := line(jobName(r), "-", r.Reach); !strings.HasSuffix(l, "| - | - | -\n") { // it only reads
+				b.WriteString(l)
+			}
 		}
 	}
+	b.WriteString("\n## Middleware (what a route behind it may also do)\n\n")
+	roots(m.Middleware)
+	b.WriteString("\n## Background jobs\n\n")
+	roots(m.Background)
 	b.WriteString("\n## Functions only tests use, or nothing does\n\n")
+	unused := map[string]bool{} // sorted by name: moving a function is not a change
 	for _, f := range m.Unreached {
-		fmt.Fprintln(&b, f.Func)
+		unused[f.Func] = true
+	}
+	for _, f := range sortedKeys(unused) {
+		fmt.Fprintln(&b, f)
 	}
 	return b.Bytes()
 }
