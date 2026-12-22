@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"server/internal/telemetry"
 )
 
 // Kind selects the sidecar's prefixing. BGE is asymmetric: a query embedded as
@@ -60,7 +62,7 @@ type cacheEntry struct {
 func New(baseURL string, timeout time.Duration) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		http:    &http.Client{Timeout: timeout},
+		http:    telemetry.WrapClient(&http.Client{Timeout: timeout}),
 		cache:   make(map[string]*list.Element),
 		order:   list.New(),
 	}

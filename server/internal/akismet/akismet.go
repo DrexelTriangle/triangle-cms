@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"server/internal/telemetry"
 )
 
 const (
@@ -113,7 +115,7 @@ func NewClient(cfg Config) (*Client, error) {
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultTimeout}
+		httpClient = telemetry.WrapClient(&http.Client{Timeout: defaultTimeout})
 	}
 
 	return &Client{

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"server/internal/metrics"
+
+	"server/internal/telemetry"
 )
 
 // After a purge the next reader of each page pays for a fresh render, and for
@@ -62,7 +64,7 @@ type warmer struct {
 
 func newWarmer(client *http.Client) *warmer {
 	if client == nil {
-		client = &http.Client{Timeout: warmTimeout}
+		client = telemetry.WrapClient(&http.Client{Timeout: warmTimeout})
 	}
 	return &warmer{client: client, delay: warmDelay, sem: make(chan struct{}, warmConcurrency)}
 }

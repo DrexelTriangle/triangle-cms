@@ -35,6 +35,8 @@ import (
 	db "server/internal/database"
 	"server/internal/mediatype"
 	"server/internal/models"
+
+	"server/internal/telemetry"
 )
 
 const (
@@ -271,7 +273,7 @@ func storeImage(ctx context.Context, conn *sql.DB, src io.ReadSeeker, filename s
 	relDir := path.Join(uploadsSubdir, now.Format("2006"), now.Format("01"))
 	absDir := filepath.Join(root, filepath.FromSlash(relDir))
 	if err := os.MkdirAll(absDir, 0o775); err != nil {
-		slog.Error("media upload: create directory", "dir", absDir, "error", err)
+		slog.ErrorContext(ctx, "media upload: create directory", "dir", absDir, "error", err)
 		return models.MediaUploadResponse{}, fmt.Errorf("%w: create directory: %v", errStoreFailed, err)
 	}
 	// MkdirAll's mode is masked by the process umask, so the first upload of a
@@ -290,7 +292,7 @@ func storeImage(ctx context.Context, conn *sql.DB, src io.ReadSeeker, filename s
 		// different fixes. A permission error here is easy to mistake for a
 		// mkdir failure, since MkdirAll returns nil for a directory that
 		// already exists, which every migrated YYYY/MM directory does.
-		slog.Error("media upload: store file", "dir", absDir, "error", err)
+		slog.ErrorContext(ctx, "media upload: store file", "dir", absDir, "error", err)
 		return models.MediaUploadResponse{}, fmt.Errorf("%w: %v", errStoreFailed, err)
 	}
 
@@ -468,7 +470,7 @@ func remoteImageClient(timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: safeDialControl}
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: &http.Transport{DialContext: dialer.DialContext},
+		Transport: telemetry.WrapTransport(&http.Transport{DialContext: dialer.DialContext}),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxRemoteRedirects {
 				return errors.New("too many redirects")

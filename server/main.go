@@ -27,6 +27,7 @@ import (
 	"server/internal/routes"
 	"server/internal/scraper"
 	"server/internal/slack"
+	"server/internal/telemetry"
 
 	"strconv"
 	"strings"
@@ -121,6 +122,16 @@ type runDeps struct {
 func main() {
 	godotenv.Load(".env")
 
+	// Opt-in tracing, set up before anything opens the database or builds an
+	// HTTP client so those pick it up. Without OTEL_EXPORTER_OTLP_ENDPOINT this
+	// installs nothing. A bad tracing config is logged, never fatal.
+	shutdownTelemetry, err := telemetry.Init(context.Background())
+	if err != nil {
+		slog.Error("tracing disabled: invalid OpenTelemetry configuration", "error", err)
+	} else if telemetry.Enabled() {
+		slog.Info("cms startup", "event", "startup", "stage", "tracing", "enabled", true)
+	}
+
 	dbName, user, password, host, port, err := dbConfigFromEnv()
 	if err != nil {
 		slog.Error("invalid database configuration", "error", err)
@@ -144,8 +155,9 @@ func main() {
 	defer activityStore.Close()
 	activity.SetDefaultStore(activityStore)
 
+	// Trace ids go on stdout lines only, not into the activity store's rows.
 	logger := slog.New(activity.NewTeeHandler(
-		slog.NewJSONHandler(os.Stdout, nil),
+		telemetry.NewLogHandler(slog.NewJSONHandler(os.Stdout, nil)),
 		activity.NewStoreHandler(activityStore, nil),
 	)).With("service", "cms")
 	slog.SetDefault(logger)
@@ -394,9 +406,21 @@ func main() {
 		slog.Info("Akismet comment spam filtering enabled")
 	}
 
-	if err := run(defaultRunDeps(verifier, oidcCfg, spamChecker, slackNotifier, newsletterMail), db); err != nil {
-		slog.Error("server terminated", "error", err)
+	runErr := run(defaultRunDeps(verifier, oidcCfg, spamChecker, slackNotifier, newsletterMail), db)
+	flushTelemetry(shutdownTelemetry)
+	if runErr != nil {
+		slog.Error("server terminated", "error", runErr)
 		os.Exit(1)
+	}
+}
+
+// flushTelemetry exports the spans still buffered at shutdown. It is a no-op
+// when tracing is off.
+func flushTelemetry(shutdown telemetry.ShutdownFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := shutdown(ctx); err != nil {
+		slog.Warn("tracing did not flush before shutdown", "error", err)
 	}
 }
 
@@ -455,11 +479,19 @@ func newDefaultServer(cert *tls.Certificate, mux *http.ServeMux, logger *slog.Lo
 			// than losing the request entirely. Compression sits just inside
 			// Logging and just outside Recovery; see middleware.Compression
 			// for why that position is the only correct one.
-			Handler:   middleware.Chain(mux, middleware.Metrics, middleware.Logging, middleware.Compression, middleware.Recovery),
+			// telemetry.Middleware (identity unless tracing is on) wraps all
+			// of it, so the request log line and a panic both carry trace ids.
+			Handler:   serverHandler(mux),
 			TLSConfig: tlsConfig,
 			ErrorLog:  slog.NewLogLogger(logger.Handler(), slog.LevelError),
 		},
 	}
+}
+
+// serverHandler is the middleware stack every request passes through.
+func serverHandler(mux *http.ServeMux) http.Handler {
+	return telemetry.Middleware(
+		middleware.Chain(mux, middleware.Metrics, middleware.Logging, middleware.Compression, middleware.Recovery))
 }
 
 func run(deps runDeps, conn *sql.DB) error {

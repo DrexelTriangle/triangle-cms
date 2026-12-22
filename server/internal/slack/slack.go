@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"server/internal/telemetry"
 )
 
 // A submission is a reader waiting on a moderator, not a request the reader is
@@ -79,7 +81,7 @@ func NewClient(cfg Config) (*Client, error) {
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultTimeout}
+		httpClient = telemetry.WrapClient(&http.Client{Timeout: defaultTimeout})
 	}
 
 	return &Client{

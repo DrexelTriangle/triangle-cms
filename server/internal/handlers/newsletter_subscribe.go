@@ -61,7 +61,7 @@ func PostNewsletterSubscribe(conn *sql.DB) http.Handler {
 
 		outcome, err := db.SubscribeNewsletter(r.Context(), conn, email, lists)
 		if err != nil {
-			slog.Error("newsletter subscribe failed", "error", err)
+			slog.ErrorContext(r.Context(), "newsletter subscribe failed", "error", err)
 			subscribeError(w, http.StatusInternalServerError, "Something went wrong. Please try again in a minute.")
 			return
 		}

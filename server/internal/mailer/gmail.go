@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"server/internal/telemetry"
 )
 
 const (
@@ -63,7 +65,7 @@ func (s *GmailSender) client() *http.Client {
 	if s.Client != nil {
 		return s.Client
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return telemetry.WrapClient(&http.Client{Timeout: 30 * time.Second})
 }
 
 func (s *GmailSender) Send(ctx context.Context, m *Message) error {

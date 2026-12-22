@@ -107,6 +107,11 @@ ACTIVITY_DB_PATH=./data/activity
 Activity events go to BadgerDB at `server/data/activity` locally, and to the
 `cms_activity_data` volume under Compose.
 
+Tracing is opt-in: add `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` (any
+OTLP/HTTP collector, e.g. a local Jaeger or Grafana Alloy) to `server/.env` to
+get request, SQL and outgoing-HTTP spans plus `trace_id`/`span_id` on request
+log lines. Unset, nothing changes. Variables: `deploy/README.md`, "Tracing".
+
 ## Rebuild the local DB from the ETL
 
 Runs the ETL, regenerates the seed SQL, recreates the database, verifies, and

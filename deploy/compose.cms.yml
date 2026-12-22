@@ -64,6 +64,13 @@ x-backend-base: &backend-base
     CLOUDFLARE_ZONE_ID: ${CLOUDFLARE_ZONE_ID:-}
     CLOUDFLARE_PURGE_TOKEN: ${CLOUDFLARE_PURGE_TOKEN:-}
     CDN_PURGE_SITE_URL: ${CDN_PURGE_SITE_URL:-}
+    # Opt-in OpenTelemetry tracing (server/internal/telemetry). An empty
+    # endpoint leaves tracing off with no exporter, goroutine or connection;
+    # set it to an OTLP/HTTP collector (e.g. http://alloy:4318) to turn it on.
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+    OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_always_on}
+    OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1.0}
     # Media: legacy WP uploads migrated to CephFS. The upload endpoint writes new
     # assets under MEDIA_ROOT; MEDIA_BASE_URL is the public host that serves them.
     MEDIA_ROOT: ${MEDIA_ROOT:-/mnt/cephfs/media}
