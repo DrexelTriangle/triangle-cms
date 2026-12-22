@@ -30,10 +30,28 @@ jobs:
           cache-dependency-path: server/go.sum
       - name: Test
         run: go test ./...
+      # Random order catches tests that rely on what an earlier one left behind.
+      # A failure prints its seed: rerun with -shuffle=<seed>.
       - name: Race test
-        run: go test -race ./...
+        run: go test -race -shuffle=on ./...
       - name: Vet
         run: go vet ./...
+
+  # Fails only for known vulnerabilities our code can actually reach. A new
+  # advisory can turn this red with no change on our side.
+  govulncheck:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   frontend:
     runs-on: ubuntu-latest
