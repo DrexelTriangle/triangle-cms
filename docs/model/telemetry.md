@@ -1,9 +1,7 @@
 # Production baseline, 3 to 17 December 2026
 
 Request counts and times from both slots, read on 2026-12-17. Prometheus and
-Loki keep two weeks, so this window can no longer be pulled: it is the "before" for the speed work in [`cuts.md`](cuts.md). The
-longer first version is in commit `0c5c059`.
-
+Loki keep two weeks, so this window can no longer be pulled: it is the "before" for the speed work in [`cuts.md`](cuts.md).
 Over the 14 days there were 1,445,457 requests, which took about 9,435 seconds
 in all. Loki's request log agreed with Prometheus to 0.01%.
 
