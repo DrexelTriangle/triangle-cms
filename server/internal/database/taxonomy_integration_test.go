@@ -264,6 +264,11 @@ func TestLegacySubsectionSeedRunsOnceAndStaysHidden(t *testing.T) {
 	); err != nil {
 		t.Fatalf("clear the seed flag: %v", err)
 	}
+	// EnsureTaxonomyTable also seeds Food, once per database. Mark it done, or
+	// the counts below depend on which tests ran here before.
+	if err := writeSettingRaw(ctx, conn, "food_subsection_seeded", "1"); err != nil {
+		t.Fatalf("mark the Food seed done: %v", err)
+	}
 
 	// An empty taxonomy means the sections have not been imported yet, not that
 	// there is nothing to do. Seeding here would burn the one run and file 48
@@ -529,6 +534,10 @@ func TestFooterDefaultFollowsTheTaxonomy(t *testing.T) {
 		t.Fatalf("ensure taxonomy table: %v", err)
 	}
 	t.Cleanup(InvalidateGeneratedFooter)
+	// This test ends by storing a custom menu, which would win on its next run.
+	if err := SetFooterSettings(ctx, conn, models.FooterSettings{}); err != nil {
+		t.Fatalf("clear the stored footer: %v", err)
+	}
 
 	insertTaxonomyRow(t, conn, 1, "section", "entertainment", "Entertainment")
 	// Movies is linked, Books is hidden, and Beer Reviews is a grandchild under
