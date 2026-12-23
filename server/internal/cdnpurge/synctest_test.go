@@ -628,9 +628,10 @@ func purgeCount(t *testing.T, result string) int {
 
 // When a flush is cut off, every URL it took must be accounted for. The
 // shutdown drain has no later flush to hand URLs to, so each one Cloudflare
-// didn't confirm is counted and logged as failed, exactly once. A cancelled
-// ordinary flush requeues them instead, and only the batch whose call errored
-// counts as failed.
+// didn't confirm is counted and logged as failed, exactly once, and its address
+// is logged once so it can be purged by hand. A cancelled ordinary flush
+// requeues them instead: only the batch whose call errored counts as failed,
+// and no addresses are logged.
 func TestSynctestCutOffFlushAccountsForEveryURL(t *testing.T) {
 	const total = 90 // three batches
 	ok := func(int) int { return http.StatusOK }
@@ -651,6 +652,9 @@ func TestSynctestCutOffFlushAccountsForEveryURL(t *testing.T) {
 		// count it again.
 		{name: "drain, rejected batch then hang", hang: func(n int) bool { return n > 0 },
 			status: func(int) int { return http.StatusForbidden }, failed: total},
+		// 503, then the retry after the 2s backoff hangs.
+		{name: "drain, server error then hang", hang: func(n int) bool { return n > 0 },
+			status: func(int) int { return http.StatusServiceUnavailable }, failed: total},
 		{name: "ordinary flush, every call hangs", requeue: true, hang: func(int) bool { return true }, status: ok,
 			failed: BatchSize, queued: total},
 	} {
@@ -689,25 +693,87 @@ func TestSynctestCutOffFlushAccountsForEveryURL(t *testing.T) {
 				if got := p.queued(); got != c.queued {
 					t.Errorf("%d queued, want %d", got, c.queued)
 				}
-				logged := 0
-				for dec := json.NewDecoder(&logs); dec.More(); {
-					var line struct {
-						Msg  string `json:"msg"`
-						URLs int    `json:"urls"`
-					}
-					if err := dec.Decode(&line); err != nil {
-						t.Fatal(err)
-					}
-					if strings.HasPrefix(line.Msg, "cdn purge failed") {
-						logged += line.URLs
-					}
-				}
+				logged, givenUp := readPurgeLogs(t, &logs)
 				if logged != c.failed {
 					t.Errorf("logged %d failed, want %d", logged, c.failed)
+				}
+				var want []string
+				if !c.requeue {
+					confirmed := cf.purged()
+					for i := range total {
+						path := fmt.Sprintf("/article/%02d", i)
+						if confirmed[pfx(path)] == 0 {
+							want = append(want, "https://"+stSite+path)
+						}
+					}
+				}
+				slices.Sort(givenUp)
+				if !slices.Equal(givenUp, want) {
+					t.Errorf("logged %d addresses to purge by hand, want %d: %v", len(givenUp), len(want), givenUp)
 				}
 			})
 		})
 	}
+}
+
+// readPurgeLogs returns the URL count over the "cdn purge failed" lines and
+// every address logged for purging by hand. It fails on a line Docker would
+// split: its log drivers cut at 16 KiB.
+func readPurgeLogs(t *testing.T, logs *bytes.Buffer) (failed int, givenUp []string) {
+	t.Helper()
+	for raw := range bytes.Lines(logs.Bytes()) {
+		if len(raw) > 16<<10 {
+			t.Errorf("log line of %d bytes, over Docker's 16 KiB", len(raw))
+		}
+		var line struct {
+			Msg     string   `json:"msg"`
+			URLs    int      `json:"urls"`
+			GivenUp []string `json:"given_up"`
+		}
+		if err := json.Unmarshal(raw, &line); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(line.Msg, "cdn purge failed") {
+			failed += line.URLs
+		}
+		givenUp = append(givenUp, line.GivenUp...)
+	}
+	return failed, givenUp
+}
+
+// The by-hand list names what was queued, prefixes and the homepage included,
+// without the parts of a URL that can hold a secret, and long addresses are
+// spread over several lines.
+func TestGivenUpAddresses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		old := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		defer slog.SetDefault(old)
+
+		cf := newSTCloudflare()
+		cf.hang = func(int) bool { return true }
+		p := stPurger(t, cf, nil)
+		p.Enqueue("/", "/article/", "https://editor:hunter2@"+stSite+"/img/a.jpg?token=s3cret")
+		want := []string{"https://" + stSite + "/", "https://" + stSite + "/article/", "https://" + stSite + "/img/a.jpg"}
+		for i := range 40 {
+			// Each \u00e9 is six bytes once escaped.
+			path := fmt.Sprintf("/article/%02d-", i)
+			p.Enqueue(path + strings.Repeat("\u00e9", 200))
+			want = append(want, "https://"+stSite+path+strings.Repeat("%C3%A9", 200))
+		}
+		p.drainOnShutdown(false)
+
+		if out := logs.String(); strings.Contains(out, "hunter2") || strings.Contains(out, "s3cret") {
+			t.Error("a credential from a queued url reached the log")
+		}
+		_, givenUp := readPurgeLogs(t, &logs)
+		slices.Sort(givenUp)
+		slices.Sort(want)
+		if !slices.Equal(givenUp, want) {
+			t.Errorf("logged %d addresses, want %d: %v", len(givenUp), len(want), givenUp)
+		}
+	})
 }
 
 // warmTransport is the edge as the warmer reads it: each page takes 1s.

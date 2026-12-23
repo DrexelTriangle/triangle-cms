@@ -347,6 +347,7 @@ func (p *Purger) flush(ctx context.Context, requeue bool) {
 			if !requeue {
 				metrics.CDNPurgeURLs.WithLabelValues("failed").Add(float64(len(unsent)))
 				slog.Warn("cdn purge failed: shutdown deadline passed before sending", "urls", len(unsent), "error", err)
+				logGivenUp(unsent)
 			}
 			failed = append(failed, unsent...)
 			break
@@ -363,6 +364,9 @@ func (p *Purger) flush(ctx context.Context, requeue bool) {
 		if err != nil {
 			metrics.CDNPurgeURLs.WithLabelValues("failed").Add(float64(len(batch)))
 			slog.Warn("cdn purge failed", "urls", len(batch), "error", err)
+			if !requeue {
+				logGivenUp(batch)
+			}
 			if retryable(err) {
 				failed = append(failed, batch...)
 			}
@@ -382,6 +386,44 @@ func (p *Purger) flush(ctx context.Context, requeue bool) {
 	if requeue && p.warmer != nil {
 		p.warmer.warm(purged)
 	}
+}
+
+// maxGivenUpLine bounds the addresses in one log line. Docker's log drivers
+// split a line at 16 KiB, which would break its JSON.
+const maxGivenUpLine = 8 << 10
+
+// logGivenUp names the pages the last flush could not purge, so someone can
+// purge them by hand. It is called as each batch fails, not once at the end,
+// because the process may exit before the drain's deadline.
+func logGivenUp(urls []string) {
+	var line []string
+	size := 0
+	flushLine := func() {
+		slog.Error("cdn purge given up at shutdown; purge these by hand", "given_up", line)
+		line, size = nil, 0
+	}
+	for _, raw := range urls {
+		addr := loggableURL(raw)
+		if len(line) > 0 && size+len(addr) > maxGivenUpLine {
+			flushLine()
+		}
+		line = append(line, addr)
+		size += len(addr) + len(`"",`)
+	}
+	if len(line) > 0 {
+		flushLine()
+	}
+}
+
+// loggableURL is a queued URL without its query and user info. An article's
+// photo URL is queued as an editor typed it, so either could hold a credential;
+// the purge ignores both (see send).
+func loggableURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(unparseable url)"
+	}
+	return u.Scheme + "://" + u.Host + u.EscapedPath()
 }
 
 type apiError struct {
