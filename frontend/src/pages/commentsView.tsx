@@ -96,6 +96,8 @@ function sanitizeCommentHtml(raw: string) {
 
       const element = child as HTMLElement
       if (!allowedTags.has(element.tagName)) {
+        // The children take this element's place, so clean them first.
+        walk(element)
         element.replaceWith(...Array.from(element.childNodes))
         continue
       }
