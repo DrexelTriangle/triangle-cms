@@ -12,10 +12,12 @@ package cdnpurge
 // built on channels and fake-clock sleeps.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -23,6 +25,10 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	dto "github.com/prometheus/client_model/go"
+
+	"server/internal/metrics"
 )
 
 const stSite = "www.thetriangle.org"
@@ -604,6 +610,100 @@ func TestSynctestShutdownMidFlushLosesNothing(t *testing.T) {
 
 				if got := cf.purged(); fmt.Sprint(got) != fmt.Sprint(want) {
 					t.Fatalf("after shutdown, purged %d of %d urls: %v", len(got), len(want), got)
+				}
+			})
+		})
+	}
+}
+
+// purgeCount reads the cdn_purge_urls_total counter for one result.
+func purgeCount(t *testing.T, result string) int {
+	t.Helper()
+	var m dto.Metric
+	if err := metrics.CDNPurgeURLs.WithLabelValues(result).Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return int(m.GetCounter().GetValue())
+}
+
+// When a flush is cut off, every URL it took must be accounted for. The
+// shutdown drain has no later flush to hand URLs to, so each one Cloudflare
+// didn't confirm is counted and logged as failed, exactly once. A cancelled
+// ordinary flush requeues them instead, and only the batch whose call errored
+// counts as failed.
+func TestSynctestCutOffFlushAccountsForEveryURL(t *testing.T) {
+	const total = 90 // three batches
+	ok := func(int) int { return http.StatusOK }
+	for _, c := range []struct {
+		name                   string
+		requeue                bool
+		hang                   func(n int) bool
+		status                 func(n int) int
+		purged, failed, queued int
+	}{
+		{name: "drain, every call hangs", hang: func(int) bool { return true }, status: ok,
+			failed: total},
+		{name: "drain, hangs after one batch", hang: func(n int) bool { return n > 0 }, status: ok,
+			purged: BatchSize, failed: total - BatchSize},
+		{name: "drain, last batch hangs", hang: func(n int) bool { return n == 2 }, status: ok,
+			purged: 2 * BatchSize, failed: BatchSize},
+		// A 4xx is already counted when its call fails; the cut-off must not
+		// count it again.
+		{name: "drain, rejected batch then hang", hang: func(n int) bool { return n > 0 },
+			status: func(int) int { return http.StatusForbidden }, failed: total},
+		{name: "ordinary flush, every call hangs", requeue: true, hang: func(int) bool { return true }, status: ok,
+			failed: BatchSize, queued: total},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				old := slog.Default()
+				slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+				defer slog.SetDefault(old)
+
+				cf := newSTCloudflare()
+				cf.hang, cf.status = c.hang, c.status
+				p := stPurger(t, cf, nil)
+				for i := range total {
+					p.Enqueue(fmt.Sprintf("/article/%02d", i))
+				}
+				purged, failed := purgeCount(t, "purged"), purgeCount(t, "failed")
+				start := time.Now()
+				if c.requeue {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+					defer cancel()
+					p.flush(ctx, true)
+				} else {
+					p.drainOnShutdown(false)
+					if took := time.Since(start); took != requestTimeout {
+						t.Errorf("drain took %v, want its %v deadline", took, requestTimeout)
+					}
+				}
+
+				if got := purgeCount(t, "purged") - purged; got != c.purged {
+					t.Errorf("counted %d purged, want %d", got, c.purged)
+				}
+				if got := purgeCount(t, "failed") - failed; got != c.failed {
+					t.Errorf("counted %d failed, want %d", got, c.failed)
+				}
+				if got := p.queued(); got != c.queued {
+					t.Errorf("%d queued, want %d", got, c.queued)
+				}
+				logged := 0
+				for dec := json.NewDecoder(&logs); dec.More(); {
+					var line struct {
+						Msg  string `json:"msg"`
+						URLs int    `json:"urls"`
+					}
+					if err := dec.Decode(&line); err != nil {
+						t.Fatal(err)
+					}
+					if strings.HasPrefix(line.Msg, "cdn purge failed") {
+						logged += line.URLs
+					}
+				}
+				if logged != c.failed {
+					t.Errorf("logged %d failed, want %d", logged, c.failed)
 				}
 			})
 		})

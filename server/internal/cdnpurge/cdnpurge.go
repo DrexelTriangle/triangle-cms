@@ -338,11 +338,17 @@ func (p *Purger) flush(ctx context.Context, requeue bool) {
 
 	var failed, purged []string
 	for start := 0; start < len(urls); start += BatchSize {
-		if ctx.Err() != nil {
-			// Shutting down mid-flush: don't fire the remaining batches at a
-			// cancelled context; requeue them for drainOnShutdown, which sends
-			// with a fresh deadline.
-			failed = append(failed, urls[start:]...)
+		if err := ctx.Err(); err != nil {
+			// Don't fire the remaining batches at a cancelled context. An
+			// ordinary flush requeues them for drainOnShutdown, which sends
+			// with a fresh deadline. When this is that drain, nothing will send
+			// them any more, so report them here or they vanish unseen.
+			unsent := urls[start:]
+			if !requeue {
+				metrics.CDNPurgeURLs.WithLabelValues("failed").Add(float64(len(unsent)))
+				slog.Warn("cdn purge failed: shutdown deadline passed before sending", "urls", len(unsent), "error", err)
+			}
+			failed = append(failed, unsent...)
 			break
 		}
 		batch := urls[start:min(start+BatchSize, len(urls))]
