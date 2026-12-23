@@ -253,12 +253,21 @@ func TestRunDebouncesAndCallsBeforeFlush(t *testing.T) {
 	cancel()
 	<-done
 
+	// Purges are at-least-once: cancel() races the fake's response, and a batch
+	// whose send ends in "context canceled" is requeued and sent again by the
+	// shutdown drain (Cloudflare may or may not have processed it; a repeated
+	// purge is harmless, a lost one leaves stale pages cached).
 	calls := f.snapshot()
-	if len(calls) != 1 || len(calls[0]) != 2 {
-		t.Fatalf("calls = %v, want both urls in one call", calls)
+	if len(calls) == 0 || len(calls) > 2 || len(calls[0]) != 2 {
+		t.Fatalf("calls = %v, want both urls in one call (at most repeated once by the drain)", calls)
 	}
-	if before.Load() != 1 {
-		t.Fatalf("BeforeFlush ran %d times, want 1", before.Load())
+	for _, c := range calls[1:] {
+		if !slices.Equal(c, calls[0]) {
+			t.Fatalf("calls = %v: a repeat must be the same batch", calls)
+		}
+	}
+	if got := before.Load(); got != int32(len(calls)) {
+		t.Fatalf("BeforeFlush ran %d times for %d flushes", got, len(calls))
 	}
 }
 

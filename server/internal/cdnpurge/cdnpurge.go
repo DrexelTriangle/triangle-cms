@@ -64,6 +64,15 @@ const (
 
 	requestTimeout = 15 * time.Second
 	retryBackoff   = 2 * time.Second
+
+	// drainTimeout is the last flush's deadline. The process stops waiting 10s
+	// after the shutdown signal (defaultShutdownTimeout in main.go), and the
+	// newsletter sender and the HTTP server stop within that same time before
+	// the drain starts. 7s leaves them 3s. Nothing holds them to it: if they
+	// take longer, the process can exit before the drain reports what it failed
+	// to purge. 7s still fits a hung health check (shutdownHealthTimeout, 3s), a
+	// rejected call, the 2s backoff and 2s for the retry.
+	drainTimeout = 7 * time.Second
 )
 
 // Config configures a Purger. ZoneID and APIToken are required; SiteURL is the
@@ -301,7 +310,7 @@ func (p *Purger) Run(ctx context.Context) {
 // known to be down; otherwise a check too slow for this short deadline is not
 // taken as an outage, since a dead origin makes Cloudflare answer quickly.
 func (p *Purger) drainOnShutdown(held bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
 	defer cancel()
 	if p.queued() > 0 {
 		healthCtx, done := context.WithTimeout(ctx, shutdownHealthTimeout)
@@ -338,6 +347,20 @@ func (p *Purger) flush(ctx context.Context, requeue bool) {
 
 	var failed, purged []string
 	for start := 0; start < len(urls); start += BatchSize {
+		if err := ctx.Err(); err != nil {
+			// Don't fire the remaining batches at a cancelled context. An
+			// ordinary flush requeues them for drainOnShutdown, which sends
+			// with a fresh deadline. When this is that drain, nothing will send
+			// them any more, so report them here or they vanish unseen.
+			unsent := urls[start:]
+			if !requeue {
+				metrics.CDNPurgeURLs.WithLabelValues("failed").Add(float64(len(unsent)))
+				slog.Warn("cdn purge failed: shutdown deadline passed before sending", "urls", len(unsent), "error", err)
+				logGivenUp(unsent)
+			}
+			failed = append(failed, unsent...)
+			break
+		}
 		batch := urls[start:min(start+BatchSize, len(urls))]
 		err := p.send(ctx, batch)
 		if err != nil && retryable(err) && ctx.Err() == nil {
@@ -350,6 +373,9 @@ func (p *Purger) flush(ctx context.Context, requeue bool) {
 		if err != nil {
 			metrics.CDNPurgeURLs.WithLabelValues("failed").Add(float64(len(batch)))
 			slog.Warn("cdn purge failed", "urls", len(batch), "error", err)
+			if !requeue {
+				logGivenUp(batch)
+			}
 			if retryable(err) {
 				failed = append(failed, batch...)
 			}
@@ -359,13 +385,54 @@ func (p *Purger) flush(ctx context.Context, requeue bool) {
 		slog.Info("cdn purge sent", "urls", len(batch))
 		purged = append(purged, batch...)
 	}
-	if requeue && len(failed) > 0 && ctx.Err() == nil {
+	// Requeue even when ctx is cancelled: Run's ctx is only cancelled at
+	// shutdown, and drainOnShutdown flushes the queue right after. Skipping the
+	// requeue then lost every URL of a flush caught mid-send or mid-backoff.
+	if requeue && len(failed) > 0 {
 		p.Enqueue(failed...)
 	}
 	// Not on the shutdown drain: the process is exiting.
 	if requeue && p.warmer != nil {
 		p.warmer.warm(purged)
 	}
+}
+
+// maxGivenUpLine bounds the addresses in one log line. Docker's log drivers
+// split a line at 16 KiB, which would break its JSON.
+const maxGivenUpLine = 8 << 10
+
+// logGivenUp names the pages the last flush could not purge, so someone can
+// purge them by hand. It is called as each batch fails, not once at the end,
+// because the process may exit before the drain's deadline.
+func logGivenUp(urls []string) {
+	var line []string
+	size := 0
+	flushLine := func() {
+		slog.Error("cdn purge given up at shutdown; purge these by hand", "given_up", line)
+		line, size = nil, 0
+	}
+	for _, raw := range urls {
+		addr := loggableURL(raw)
+		if len(line) > 0 && size+len(addr) > maxGivenUpLine {
+			flushLine()
+		}
+		line = append(line, addr)
+		size += len(addr) + len(`"",`)
+	}
+	if len(line) > 0 {
+		flushLine()
+	}
+}
+
+// loggableURL is a queued URL without its query and user info. An article's
+// photo URL is queued as an editor typed it, so either could hold a credential;
+// the purge ignores both (see send).
+func loggableURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(unparseable url)"
+	}
+	return u.Scheme + "://" + u.Host + u.EscapedPath()
 }
 
 type apiError struct {

@@ -12,18 +12,23 @@ package cdnpurge
 // built on channels and fake-clock sleeps.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	dto "github.com/prometheus/client_model/go"
+
+	"server/internal/metrics"
 )
 
 const stSite = "www.thetriangle.org"
@@ -508,10 +513,10 @@ func TestSynctestShutdown(t *testing.T) {
 			}
 			return -1
 		}, cancelAt: 20 * time.Second, sentAt: 23 * time.Second, returnAt: 23 * time.Second, items: single, purged: true},
-		// The drain gives a hung Cloudflare its 15s and then gives up; the
-		// homepage tag, a second call after the prefixes, is never attempted.
+		// The drain gives a hung Cloudflare 7s and then gives up; the homepage
+		// tag, a second call after the prefixes, is never attempted.
 		{name: "mid-debounce, Cloudflare hangs", hang: true,
-			cancelAt: time.Second, sentAt: time.Second, returnAt: 16 * time.Second, items: all[:3], purged: false},
+			cancelAt: time.Second, sentAt: time.Second, returnAt: 8 * time.Second, items: all[:3], purged: false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -553,16 +558,55 @@ func TestSynctestShutdown(t *testing.T) {
 	}
 }
 
+// The by-hand list logged for a shutdown during an outage leaves out
+// credentials too.
+func TestDroppedBroadPurgesLogNoCredentials(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+
+	p := stPurger(t, newSTCloudflare(), nil)
+	p.Enqueue("https://editor:hunter2@" + stSite + "/a.jpg?token=s3cret")
+	p.dropBroadPurges()
+	out := logs.String()
+	if strings.Contains(out, "hunter2") || strings.Contains(out, "s3cret") {
+		t.Error("a credential from a queued url reached the log")
+	}
+	if !strings.Contains(out, `"dropped":["https://`+stSite+`/a.jpg"]`) {
+		t.Errorf("dropped address not logged: %s", out)
+	}
+}
+
+// The drain's slowest useful path fits its deadline: the health check hangs for
+// its 3s, Cloudflare rejects the first call, and the retry goes out after the
+// 2s backoff.
+func TestSynctestDrainDeadlineFitsHealthCheckAndRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cf := newSTCloudflare()
+		cf.status = func(n int) int {
+			if n == 0 {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		p := stPurger(t, cf, newSTOrigin(func(time.Duration) int { return -1 }))
+		p.Enqueue("/article/a")
+		p.drainOnShutdown(false)
+		if got, want := cf.times(), secs(3, 5); !slices.Equal(got, want) {
+			t.Errorf("calls at %v, want %v", got, want)
+		}
+		if got := cf.purged()[pfx("/article/a")]; got != 1 {
+			t.Errorf("purged %d times, want 1", got)
+		}
+	})
+}
+
 // A deploy that lands while a flush is in progress must not lose that flush:
 // Run's own comment promises the shutdown "does not swallow the last save".
 func TestSynctestShutdownMidFlushLosesNothing(t *testing.T) {
-	if os.Getenv("SYNCTEST_KNOWN_BUGS") == "" {
-		t.Skip("known bug: a shutdown during an in-progress flush drops its URLs. flush() takes the whole queue, " +
-			"the cancelled ctx fails the in-flight batch and every later one, and the requeue is skipped because " +
-			"ctx.Err() != nil; drainOnShutdown then finds the queue empty. Same if ctx ends during the 2s retry " +
-			"backoff. Set SYNCTEST_KNOWN_BUGS=1 to run it.")
-	}
-
+	// Regression test: flush() used to skip the requeue once ctx was cancelled,
+	// so a shutdown mid-send or mid-backoff lost every URL of that flush.
 	for _, c := range []struct {
 		name string
 		// cancel ends Run's context at the right moment and returns once it has.
@@ -614,6 +658,166 @@ func TestSynctestShutdownMidFlushLosesNothing(t *testing.T) {
 			})
 		})
 	}
+}
+
+// purgeCount reads the cdn_purge_urls_total counter for one result.
+func purgeCount(t *testing.T, result string) int {
+	t.Helper()
+	var m dto.Metric
+	if err := metrics.CDNPurgeURLs.WithLabelValues(result).Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return int(m.GetCounter().GetValue())
+}
+
+// When a flush is cut off, every URL it took must be accounted for. The
+// shutdown drain has no later flush to hand URLs to, so each one Cloudflare
+// didn't confirm is counted and logged as failed, exactly once, and its address
+// is logged once so it can be purged by hand. A cancelled ordinary flush
+// requeues them instead: only the batch whose call errored counts as failed,
+// and no addresses are logged.
+func TestSynctestCutOffFlushAccountsForEveryURL(t *testing.T) {
+	const total = 90 // three batches
+	ok := func(int) int { return http.StatusOK }
+	for _, c := range []struct {
+		name                   string
+		requeue                bool
+		hang                   func(n int) bool
+		status                 func(n int) int
+		purged, failed, queued int
+	}{
+		{name: "drain, every call hangs", hang: func(int) bool { return true }, status: ok,
+			failed: total},
+		{name: "drain, hangs after one batch", hang: func(n int) bool { return n > 0 }, status: ok,
+			purged: BatchSize, failed: total - BatchSize},
+		{name: "drain, last batch hangs", hang: func(n int) bool { return n == 2 }, status: ok,
+			purged: 2 * BatchSize, failed: BatchSize},
+		// A 4xx is already counted when its call fails; the cut-off must not
+		// count it again.
+		{name: "drain, rejected batch then hang", hang: func(n int) bool { return n > 0 },
+			status: func(int) int { return http.StatusForbidden }, failed: total},
+		// 503, then the retry after the 2s backoff hangs.
+		{name: "drain, server error then hang", hang: func(n int) bool { return n > 0 },
+			status: func(int) int { return http.StatusServiceUnavailable }, failed: total},
+		{name: "ordinary flush, every call hangs", requeue: true, hang: func(int) bool { return true }, status: ok,
+			failed: BatchSize, queued: total},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				old := slog.Default()
+				slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+				defer slog.SetDefault(old)
+
+				cf := newSTCloudflare()
+				cf.hang, cf.status = c.hang, c.status
+				p := stPurger(t, cf, nil)
+				for i := range total {
+					p.Enqueue(fmt.Sprintf("/article/%02d", i))
+				}
+				purged, failed := purgeCount(t, "purged"), purgeCount(t, "failed")
+				start := time.Now()
+				if c.requeue {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+					defer cancel()
+					p.flush(ctx, true)
+				} else {
+					p.drainOnShutdown(false)
+					if took := time.Since(start); took != drainTimeout {
+						t.Errorf("drain took %v, want its %v deadline", took, drainTimeout)
+					}
+				}
+
+				if got := purgeCount(t, "purged") - purged; got != c.purged {
+					t.Errorf("counted %d purged, want %d", got, c.purged)
+				}
+				if got := purgeCount(t, "failed") - failed; got != c.failed {
+					t.Errorf("counted %d failed, want %d", got, c.failed)
+				}
+				if got := p.queued(); got != c.queued {
+					t.Errorf("%d queued, want %d", got, c.queued)
+				}
+				logged, givenUp := readPurgeLogs(t, &logs)
+				if logged != c.failed {
+					t.Errorf("logged %d failed, want %d", logged, c.failed)
+				}
+				var want []string
+				if !c.requeue {
+					confirmed := cf.purged()
+					for i := range total {
+						path := fmt.Sprintf("/article/%02d", i)
+						if confirmed[pfx(path)] == 0 {
+							want = append(want, "https://"+stSite+path)
+						}
+					}
+				}
+				slices.Sort(givenUp)
+				if !slices.Equal(givenUp, want) {
+					t.Errorf("logged %d addresses to purge by hand, want %d: %v", len(givenUp), len(want), givenUp)
+				}
+			})
+		})
+	}
+}
+
+// readPurgeLogs returns the URL count over the "cdn purge failed" lines and
+// every address logged for purging by hand. It fails on a line Docker would
+// split: its log drivers cut at 16 KiB.
+func readPurgeLogs(t *testing.T, logs *bytes.Buffer) (failed int, givenUp []string) {
+	t.Helper()
+	for raw := range bytes.Lines(logs.Bytes()) {
+		if len(raw) > 16<<10 {
+			t.Errorf("log line of %d bytes, over Docker's 16 KiB", len(raw))
+		}
+		var line struct {
+			Msg     string   `json:"msg"`
+			URLs    int      `json:"urls"`
+			GivenUp []string `json:"given_up"`
+		}
+		if err := json.Unmarshal(raw, &line); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(line.Msg, "cdn purge failed") {
+			failed += line.URLs
+		}
+		givenUp = append(givenUp, line.GivenUp...)
+	}
+	return failed, givenUp
+}
+
+// The by-hand list names what was queued, prefixes and the homepage included,
+// without the parts of a URL that can hold a secret, and long addresses are
+// spread over several lines.
+func TestGivenUpAddresses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		old := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		defer slog.SetDefault(old)
+
+		cf := newSTCloudflare()
+		cf.hang = func(int) bool { return true }
+		p := stPurger(t, cf, nil)
+		p.Enqueue("/", "/article/", "https://editor:hunter2@"+stSite+"/img/a.jpg?token=s3cret")
+		want := []string{"https://" + stSite + "/", "https://" + stSite + "/article/", "https://" + stSite + "/img/a.jpg"}
+		for i := range 40 {
+			// Each \u00e9 is six bytes once escaped.
+			path := fmt.Sprintf("/article/%02d-", i)
+			p.Enqueue(path + strings.Repeat("\u00e9", 200))
+			want = append(want, "https://"+stSite+path+strings.Repeat("%C3%A9", 200))
+		}
+		p.drainOnShutdown(false)
+
+		if out := logs.String(); strings.Contains(out, "hunter2") || strings.Contains(out, "s3cret") {
+			t.Error("a credential from a queued url reached the log")
+		}
+		_, givenUp := readPurgeLogs(t, &logs)
+		slices.Sort(givenUp)
+		slices.Sort(want)
+		if !slices.Equal(givenUp, want) {
+			t.Errorf("logged %d addresses, want %d: %v", len(givenUp), len(want), givenUp)
+		}
+	})
 }
 
 // warmTransport is the edge as the warmer reads it: each page takes 1s.

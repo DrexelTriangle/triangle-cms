@@ -118,7 +118,7 @@ func (p *Purger) dropBroadPurges() {
 		_, _, single := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
 		if !single || strings.HasSuffix(u.Path, "/") {
 			delete(p.pending, raw)
-			dropped = append(dropped, raw)
+			dropped = append(dropped, loggableURL(raw))
 		}
 	}
 	if len(dropped) > 0 {
