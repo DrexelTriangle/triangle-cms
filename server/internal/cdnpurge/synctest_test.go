@@ -513,10 +513,10 @@ func TestSynctestShutdown(t *testing.T) {
 			}
 			return -1
 		}, cancelAt: 20 * time.Second, sentAt: 23 * time.Second, returnAt: 23 * time.Second, items: single, purged: true},
-		// The drain gives a hung Cloudflare its 15s and then gives up; the
-		// homepage tag, a second call after the prefixes, is never attempted.
+		// The drain gives a hung Cloudflare 7s and then gives up; the homepage
+		// tag, a second call after the prefixes, is never attempted.
 		{name: "mid-debounce, Cloudflare hangs", hang: true,
-			cancelAt: time.Second, sentAt: time.Second, returnAt: 16 * time.Second, items: all[:3], purged: false},
+			cancelAt: time.Second, sentAt: time.Second, returnAt: 8 * time.Second, items: all[:3], purged: false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -556,6 +556,50 @@ func TestSynctestShutdown(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The by-hand list logged for a shutdown during an outage leaves out
+// credentials too.
+func TestDroppedBroadPurgesLogNoCredentials(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+
+	p := stPurger(t, newSTCloudflare(), nil)
+	p.Enqueue("https://editor:hunter2@" + stSite + "/a.jpg?token=s3cret")
+	p.dropBroadPurges()
+	out := logs.String()
+	if strings.Contains(out, "hunter2") || strings.Contains(out, "s3cret") {
+		t.Error("a credential from a queued url reached the log")
+	}
+	if !strings.Contains(out, `"dropped":["https://`+stSite+`/a.jpg"]`) {
+		t.Errorf("dropped address not logged: %s", out)
+	}
+}
+
+// The drain's slowest useful path fits its deadline: the health check hangs for
+// its 3s, Cloudflare rejects the first call, and the retry goes out after the
+// 2s backoff.
+func TestSynctestDrainDeadlineFitsHealthCheckAndRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cf := newSTCloudflare()
+		cf.status = func(n int) int {
+			if n == 0 {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		p := stPurger(t, cf, newSTOrigin(func(time.Duration) int { return -1 }))
+		p.Enqueue("/article/a")
+		p.drainOnShutdown(false)
+		if got, want := cf.times(), secs(3, 5); !slices.Equal(got, want) {
+			t.Errorf("calls at %v, want %v", got, want)
+		}
+		if got := cf.purged()[pfx("/article/a")]; got != 1 {
+			t.Errorf("purged %d times, want 1", got)
+		}
+	})
 }
 
 // A deploy that lands while a flush is in progress must not lose that flush:
@@ -679,8 +723,8 @@ func TestSynctestCutOffFlushAccountsForEveryURL(t *testing.T) {
 					p.flush(ctx, true)
 				} else {
 					p.drainOnShutdown(false)
-					if took := time.Since(start); took != requestTimeout {
-						t.Errorf("drain took %v, want its %v deadline", took, requestTimeout)
+					if took := time.Since(start); took != drainTimeout {
+						t.Errorf("drain took %v, want its %v deadline", took, drainTimeout)
 					}
 				}
 

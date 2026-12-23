@@ -64,6 +64,15 @@ const (
 
 	requestTimeout = 15 * time.Second
 	retryBackoff   = 2 * time.Second
+
+	// drainTimeout is the last flush's deadline. The process stops waiting 10s
+	// after the shutdown signal (defaultShutdownTimeout in main.go), and the
+	// newsletter sender and the HTTP server stop within that same time before
+	// the drain starts. 7s leaves them 3s. Nothing holds them to it: if they
+	// take longer, the process can exit before the drain reports what it failed
+	// to purge. 7s still fits a hung health check (shutdownHealthTimeout, 3s), a
+	// rejected call, the 2s backoff and 2s for the retry.
+	drainTimeout = 7 * time.Second
 )
 
 // Config configures a Purger. ZoneID and APIToken are required; SiteURL is the
@@ -301,7 +310,7 @@ func (p *Purger) Run(ctx context.Context) {
 // known to be down; otherwise a check too slow for this short deadline is not
 // taken as an outage, since a dead origin makes Cloudflare answer quickly.
 func (p *Purger) drainOnShutdown(held bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
 	defer cancel()
 	if p.queued() > 0 {
 		healthCtx, done := context.WithTimeout(ctx, shutdownHealthTimeout)
