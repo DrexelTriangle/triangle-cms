@@ -3,6 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -58,6 +59,7 @@ func GetUsers(conn *sql.DB) http.HandlerFunc {
 // @Failure 401 {object} models.ErrorResponse
 // @Failure 403 {object} models.ErrorResponse
 // @Failure 404 {object} models.ErrorResponse
+// @Failure 409 {object} models.ErrorResponse
 // @Security BearerAuth
 // @Router /v1/users/{id} [patch]
 func PatchUser(conn *sql.DB) http.HandlerFunc {
@@ -89,6 +91,10 @@ func PatchUser(conn *sql.DB) http.HandlerFunc {
 		}
 
 		if err := db.UpdateUserRole(r.Context(), conn, id, body.Role); err != nil {
+			if errors.Is(err, db.ErrLastAdmin) {
+				writeError(w, http.StatusConflict, err.Error())
+				return
+			}
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
@@ -338,9 +339,49 @@ func GetUserByID(ctx context.Context, conn *sql.DB, id int64) (*models.User, err
 	return scanUser(row)
 }
 
+// ErrLastAdmin is returned for a role change that would leave no admin.
+var ErrLastAdmin = errors.New("this is the only admin; make someone else an admin first")
+
+// UpdateUserRole refuses to demote the last admin: only an admin can make
+// another, so nobody could manage roles from the CMS again. The admin rows are
+// locked first, so two admins demoted at once can't both go through.
 func UpdateUserRole(ctx context.Context, conn *sql.DB, id int64, role models.Role) error {
-	_, err := conn.ExecContext(ctx, "UPDATE cms_users SET role = ? WHERE id = ?", role, id)
-	return err
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if role != models.RoleAdmin {
+		rows, err := tx.QueryContext(ctx, "SELECT id FROM cms_users WHERE role = ? ORDER BY id FOR UPDATE", models.RoleAdmin)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		isAdmin, others := false, 0
+		for rows.Next() {
+			var adminID int64
+			if err := rows.Scan(&adminID); err != nil {
+				return err
+			}
+			if adminID == id {
+				isAdmin = true
+			} else {
+				others++
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if isAdmin && others == 0 {
+			return ErrLastAdmin
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, "UPDATE cms_users SET role = ? WHERE id = ?", role, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func ArticleHasAuthor(ctx context.Context, conn *sql.DB, articleSlug string, authorID int64) (bool, error) {
