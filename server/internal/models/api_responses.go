@@ -264,6 +264,27 @@ type Classified struct {
 	CreatedAt  *time.Time `json:"created_at,omitempty"`
 }
 
+// PublicClassified is the part of a classified the public site lists. It names
+// its fields rather than hiding some of Classified's, so a column added for
+// moderators stays with them until someone adds it here.
+type PublicClassified struct {
+	ID        int64      `json:"id"`
+	Name      string     `json:"name"`
+	Email     string     `json:"email"`
+	Label     string     `json:"label"`
+	Message   string     `json:"message"`
+	EndDate   string     `json:"end_date"`
+	Status    string     `json:"status"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+}
+
+func (c Classified) Public() PublicClassified {
+	return PublicClassified{
+		ID: c.ID, Name: c.Name, Email: c.Email, Label: c.Label, Message: c.Message,
+		EndDate: c.EndDate, Status: c.Status, CreatedAt: c.CreatedAt,
+	}
+}
+
 // ClassifiedSubmitRequest is what the public submission form posts.
 type ClassifiedSubmitRequest struct {
 	Name    string `json:"name"`
@@ -274,7 +295,7 @@ type ClassifiedSubmitRequest struct {
 }
 
 type ClassifiedsResponse struct {
-	Classifieds []Classified `json:"classifieds"`
+	Classifieds []PublicClassified `json:"classifieds"`
 }
 
 // ClassifiedsManageResponse is the editor-facing listing, with the per-status

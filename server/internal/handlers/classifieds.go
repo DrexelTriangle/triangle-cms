@@ -40,7 +40,11 @@ func GetClassifieds(conn *sql.DB) http.Handler {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, models.ClassifiedsResponse{Classifieds: items})
+		public := make([]models.PublicClassified, 0, len(items))
+		for _, item := range items {
+			public = append(public, item.Public())
+		}
+		writeJSON(w, http.StatusOK, models.ClassifiedsResponse{Classifieds: public})
 	})
 }
 

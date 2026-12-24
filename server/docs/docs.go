@@ -7265,7 +7265,7 @@ const docTemplate = `{
                 "classifieds": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/models.Classified"
+                        "$ref": "#/definitions/models.PublicClassified"
                     }
                 }
             }
@@ -8459,6 +8459,35 @@ const docTemplate = `{
                 },
                 "total_votes": {
                     "type": "integer"
+                }
+            }
+        },
+        "models.PublicClassified": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "email": {
+                    "type": "string"
+                },
+                "end_date": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
                 }
             }
         },

@@ -726,7 +726,7 @@ definitions:
     properties:
       classifieds:
         items:
-          $ref: '#/definitions/models.Classified'
+          $ref: '#/definitions/models.PublicClassified'
         type: array
     type: object
   models.CommentInput:
@@ -1513,6 +1513,25 @@ definitions:
         type: string
       total_votes:
         type: integer
+    type: object
+  models.PublicClassified:
+    properties:
+      created_at:
+        type: string
+      email:
+        type: string
+      end_date:
+        type: string
+      id:
+        type: integer
+      label:
+        type: string
+      message:
+        type: string
+      name:
+        type: string
+      status:
+        type: string
     type: object
   models.Quiz:
     properties:
