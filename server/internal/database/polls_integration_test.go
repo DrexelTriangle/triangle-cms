@@ -12,9 +12,8 @@ import (
 
 // These tests need a real MariaDB: the poll code leans on server-side behaviour
 // (ON DELETE CASCADE, multi-table UPDATE ... JOIN, unique constraints) that a
-// mock would not reproduce, and the legacy migration is exactly the kind of
-// thing that fails silently. They skip unless CMS_TEST_DSN is set, so CI without
-// a database stays green.
+// mock would not reproduce. They skip unless CMS_TEST_DSN is set, so CI without a
+// database stays green.
 //
 //	CMS_TEST_DSN='root:pw@tcp(127.0.0.1:3306)/poll_test?parseTime=true&multiStatements=true' go test ./internal/database/ -run Poll -v
 func pollTestDB(t *testing.T) *sql.DB {
@@ -38,78 +37,18 @@ func pollTestDB(t *testing.T) *sql.DB {
 	for _, stmt := range []string{
 		"DROP TABLE IF EXISTS " + PollOptionsTableName,
 		"DROP TABLE IF EXISTS " + PollsTableName,
-		"DROP TABLE IF EXISTS " + LegacyPollTableName,
-		"DROP TABLE IF EXISTS cms_settings",
 	} {
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("reset schema (%s): %v", stmt, err)
 		}
 	}
 
-	if err := EnsureSettingsTable(ctx, conn); err != nil {
-		t.Fatalf("ensure settings table: %v", err)
-	}
-	if err := EnsurePollsTable(ctx, conn); err != nil {
-		t.Fatalf("ensure legacy poll table: %v", err)
-	}
 	if err := EnsurePollsSchema(ctx, conn); err != nil {
 		t.Fatalf("ensure poll schema: %v", err)
 	}
 
 	t.Cleanup(func() { conn.Close() })
 	return conn
-}
-
-func TestPollMigrateLegacyPoll(t *testing.T) {
-	conn := pollTestDB(t)
-	ctx := context.Background()
-
-	legacy := map[string]int64{"Spotify": 54, "Apple Music": 26, "Pandora": 2}
-	for name, votes := range legacy {
-		if _, err := conn.ExecContext(ctx,
-			"INSERT INTO "+LegacyPollTableName+" (option_name, vote_count) VALUES (?, ?)", name, votes); err != nil {
-			t.Fatalf("seed legacy option: %v", err)
-		}
-	}
-	if err := SetPollTitle(ctx, conn, "Where do you stream music?"); err != nil {
-		t.Fatalf("seed legacy title: %v", err)
-	}
-
-	if err := MigrateLegacyPoll(ctx, conn); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	poll, err := GetActivePoll(ctx, conn)
-	if err != nil {
-		t.Fatalf("get active poll after migration: %v", err)
-	}
-	if poll.Question != "Where do you stream music?" {
-		t.Fatalf("question = %q, want the legacy title", poll.Question)
-	}
-	if len(poll.Options) != len(legacy) {
-		t.Fatalf("options = %d, want %d", len(poll.Options), len(legacy))
-	}
-	// Vote counts must survive the move; losing them silently discards real data.
-	for _, opt := range poll.Options {
-		if want := legacy[opt.Name]; opt.VoteCount != want {
-			t.Errorf("option %q votes = %d, want %d", opt.Name, opt.VoteCount, want)
-		}
-	}
-	if total := poll.TotalVotes(); total != 82 {
-		t.Errorf("total votes = %d, want 82", total)
-	}
-
-	// Second run must not duplicate: startup calls this on every boot.
-	if err := MigrateLegacyPoll(ctx, conn); err != nil {
-		t.Fatalf("migrate second run: %v", err)
-	}
-	var count int64
-	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+PollsTableName).Scan(&count); err != nil {
-		t.Fatalf("count polls: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("polls after re-running migration = %d, want 1", count)
-	}
 }
 
 func TestPollOnlyOneRunningAtATime(t *testing.T) {

@@ -313,16 +313,6 @@ func main() {
 			slog.Error("failed to check for articles matching no section", "error", err)
 		}
 	}
-	if err := database.EnsurePollSettings(context.Background(), db); err != nil {
-		slog.Error("failed to seed poll settings", "error", err)
-		os.Exit(1)
-	}
-	// Runs after the settings table exists, since the legacy poll question lives
-	// in cms_settings. No-op once cms_polls has any row.
-	if err := database.MigrateLegacyPoll(context.Background(), db); err != nil {
-		slog.Error("failed to migrate legacy poll", "error", err)
-		os.Exit(1)
-	}
 
 	row := db.QueryRow("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?", dbName)
 	var tableCount int

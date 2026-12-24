@@ -17,15 +17,12 @@ import (
 // polls are first-class rows, options hang off a poll, and closing a poll
 // preserves its counts instead of overwriting them.
 //
-// cms_poll_counts is deliberately NOT dropped. MigrateLegacyPoll copies it into
-// a real poll on first boot, and leaving the table in place means a rollback to
-// the previous binary still finds its data.
+// Nothing reads cms_poll_counts any more. EnsurePollsTable still creates it
+// because the seed scripts load it; dropping it is a separate step.
 
 const (
 	PollsTableName       = "cms_polls"
 	PollOptionsTableName = "cms_poll_options"
-	// LegacyPollTableName is the pre-archive flat counts table, kept for rollback.
-	LegacyPollTableName = "cms_poll_counts"
 )
 
 // Poll lifecycle. Status is what an editor sets; it means "in rotation", not
@@ -140,94 +137,6 @@ func EnsurePollsSchema(ctx context.Context, conn *sql.DB) error {
 	}
 
 	return nil
-}
-
-// MigrateLegacyPoll folds the old flat cms_poll_counts table and the
-// cms_settings `poll_title` row into a single active poll.
-//
-// It runs only when cms_polls is empty, so it is a no-op on every boot after
-// the first and can never duplicate the poll. The legacy table is left in place.
-func MigrateLegacyPoll(ctx context.Context, conn *sql.DB) error {
-	var pollCount int64
-	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+PollsTableName).Scan(&pollCount); err != nil {
-		return err
-	}
-	if pollCount > 0 {
-		return nil
-	}
-
-	// The legacy table may not exist at all on a fresh database.
-	var legacyExists int64
-	if err := conn.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM information_schema.tables
-		WHERE table_schema = DATABASE() AND table_name = ?
-	`, LegacyPollTableName).Scan(&legacyExists); err != nil {
-		return err
-	}
-	if legacyExists == 0 {
-		return nil
-	}
-
-	rows, err := conn.QueryContext(ctx,
-		`SELECT option_name, vote_count FROM `+LegacyPollTableName+` ORDER BY option_name ASC`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	type legacyOption struct {
-		name  string
-		votes int64
-	}
-	legacy := make([]legacyOption, 0)
-	for rows.Next() {
-		var opt legacyOption
-		if err := rows.Scan(&opt.name, &opt.votes); err != nil {
-			return err
-		}
-		legacy = append(legacy, opt)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(legacy) == 0 {
-		return nil
-	}
-
-	question, err := GetPollTitle(ctx, conn)
-	if err != nil {
-		return err
-	}
-	if question == "" {
-		question = "Poll"
-	}
-
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	res, err := tx.ExecContext(ctx,
-		`INSERT INTO `+PollsTableName+` (question, status, starts_at) VALUES (?, ?, NOW())`,
-		question, PollStatusActive)
-	if err != nil {
-		return err
-	}
-	pollID, err := res.LastInsertId()
-	if err != nil {
-		return err
-	}
-
-	for i, opt := range legacy {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO `+PollOptionsTableName+` (poll_id, option_name, vote_count, sort_order) VALUES (?, ?, ?, ?)`,
-			pollID, opt.name, opt.votes, i); err != nil {
-			return err
-		}
-	}
-
-	return tx.Commit()
 }
 
 // ListPolls returns polls newest-first with their options attached.

@@ -1433,13 +1433,6 @@ definitions:
       option:
         type: string
     type: object
-  models.PollOptionRenameRequest:
-    properties:
-      new_option:
-        type: string
-      old_option:
-        type: string
-    type: object
   models.PollOptionRequest:
     properties:
       option:
@@ -1482,11 +1475,6 @@ definitions:
     properties:
       poll:
         $ref: '#/definitions/models.PollView'
-    type: object
-  models.PollTitleRequest:
-    properties:
-      title:
-        type: string
     type: object
   models.PollTitleResponse:
     properties:
@@ -4362,36 +4350,6 @@ paths:
       tags:
       - poll
   /v1/poll/options:
-    delete:
-      consumes:
-      - application/json
-      parameters:
-      - description: Poll option
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/models.PollOptionRequest'
-      responses:
-        "204":
-          description: No Content
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-      security:
-      - BearerAuth: []
-      summary: Delete poll option
-      tags:
-      - poll
     get:
       produces:
       - application/json
@@ -4405,66 +4363,6 @@ paths:
           schema:
             $ref: '#/definitions/models.ErrorResponse'
       summary: Get poll options
-      tags:
-      - poll
-    patch:
-      consumes:
-      - application/json
-      parameters:
-      - description: Poll option rename
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/models.PollOptionRenameRequest'
-      responses:
-        "204":
-          description: No Content
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-      security:
-      - BearerAuth: []
-      summary: Rename poll option
-      tags:
-      - poll
-    post:
-      consumes:
-      - application/json
-      parameters:
-      - description: Poll option
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/models.PollOptionRequest'
-      responses:
-        "201":
-          description: Created
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-      security:
-      - BearerAuth: []
-      summary: Add poll option
       tags:
       - poll
   /v1/poll/title:
@@ -4481,40 +4379,6 @@ paths:
           schema:
             $ref: '#/definitions/models.ErrorResponse'
       summary: Get poll title
-      tags:
-      - poll
-    patch:
-      consumes:
-      - application/json
-      parameters:
-      - description: Poll title update
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/models.PollTitleRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/models.PollTitleResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/models.ErrorResponse'
-      security:
-      - BearerAuth: []
-      summary: Update poll title
       tags:
       - poll
   /v1/polls:

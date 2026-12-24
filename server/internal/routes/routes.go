@@ -171,10 +171,6 @@ func Register(mux *http.ServeMux, conn *sql.DB, verifier *oidc.IDTokenVerifier, 
 	mux.Handle("GET /v1/taxonomy/{type}/{slug}", handlers.GetTaxonomyItem(conn))
 	// Running the poll is part of editorial work, not site administration, so
 	// authoring and moderating questions is open to any signed-in editor.
-	mux.Handle("PATCH /v1/poll/title", authMW(handlers.PatchPollTitle(conn)))
-	mux.Handle("POST /v1/poll/options", authMW(handlers.PostPollOption(conn)))
-	mux.Handle("PATCH /v1/poll/options", authMW(handlers.PatchPollOption(conn)))
-	mux.Handle("DELETE /v1/poll/options", authMW(handlers.DeletePollOption(conn)))
 	// "manage" is a literal segment, so Go's mux prefers it over /v1/polls/{id}.
 	mux.Handle("GET /v1/polls/manage", authMW(handlers.GetPollsManage(conn)))
 	mux.Handle("POST /v1/polls", authMW(handlers.PostPollRecord(conn)))
