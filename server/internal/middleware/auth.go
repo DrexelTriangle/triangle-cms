@@ -99,7 +99,7 @@ func resolveUser(w http.ResponseWriter, r *http.Request, verifier *oidc.IDTokenV
 					_ = db.UpdateSessionTokens(r.Context(), conn, session.ID, tr.AccessToken, newRefreshToken, newExpiry)
 					http.SetCookie(w, &http.Cookie{
 						Name: "sid", Value: session.ID, HttpOnly: true,
-						SameSite: http.SameSiteLaxMode, Path: "/", MaxAge: sessionMaxAge,
+						Secure: oidcCfg.SecureCookies(), SameSite: http.SameSiteLaxMode, Path: "/", MaxAge: sessionMaxAge,
 					})
 					return user, 0, ""
 				}

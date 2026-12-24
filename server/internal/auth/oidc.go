@@ -23,6 +23,14 @@ type OIDCConfig struct {
 	FrontendURL  string
 }
 
+// SecureCookies reports whether the login cookies carry Secure: whenever the
+// dashboard is served over HTTPS. Local development serves it from
+// http://localhost, where Safari drops a Secure cookie.
+func (c OIDCConfig) SecureCookies() bool {
+	dashboard, err := url.Parse(strings.TrimSpace(c.FrontendURL))
+	return err == nil && dashboard.Scheme == "https"
+}
+
 type TokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`

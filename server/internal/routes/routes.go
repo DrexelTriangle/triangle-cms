@@ -31,7 +31,7 @@ func Register(mux *http.ServeMux, conn *sql.DB, verifier *oidc.IDTokenVerifier, 
 	// Auth (BFF)
 	mux.HandleFunc("GET /v1/auth/login", handlers.AuthLogin(oidcCfg))
 	mux.HandleFunc("GET /v1/auth/callback", handlers.AuthCallback(oidcCfg, verifier, conn))
-	mux.HandleFunc("POST /v1/auth/logout", handlers.AuthLogout(conn))
+	mux.HandleFunc("POST /v1/auth/logout", handlers.AuthLogout(oidcCfg, conn))
 
 	authMW := func(h http.Handler) http.Handler { return h }
 	if verifier != nil {

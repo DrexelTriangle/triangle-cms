@@ -13,19 +13,20 @@ import (
 	db "server/internal/database"
 )
 
-func setSessionCookie(w http.ResponseWriter, sessionID string, maxAge int) {
+func setSessionCookie(w http.ResponseWriter, cfg auth.OIDCConfig, sessionID string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "sid",
 		Value:    sessionID,
 		HttpOnly: true,
+		Secure:   cfg.SecureCookies(),
 		SameSite: http.SameSiteLaxMode,
 		Path:     "/",
 		MaxAge:   maxAge,
 	})
 }
 
-func clearSessionCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: "sid", Value: "", HttpOnly: true, Path: "/", MaxAge: -1})
+func clearSessionCookie(w http.ResponseWriter, cfg auth.OIDCConfig) {
+	http.SetCookie(w, &http.Cookie{Name: "sid", Value: "", HttpOnly: true, Secure: cfg.SecureCookies(), Path: "/", MaxAge: -1})
 }
 
 // @Summary Start OIDC login
@@ -41,6 +42,7 @@ func AuthLogin(cfg auth.OIDCConfig) http.HandlerFunc {
 			Name:     "pkce",
 			Value:    verifier + "." + state,
 			HttpOnly: true,
+			Secure:   cfg.SecureCookies(),
 			SameSite: http.SameSiteLaxMode,
 			Path:     "/",
 			MaxAge:   300,
@@ -76,7 +78,7 @@ func AuthCallback(cfg auth.OIDCConfig, verifier *oidc.IDTokenVerifier, conn *sql
 			loginErr("missing_state")
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: "pkce", Value: "", Path: "/", MaxAge: -1})
+		http.SetCookie(w, &http.Cookie{Name: "pkce", Value: "", HttpOnly: true, Secure: cfg.SecureCookies(), Path: "/", MaxAge: -1})
 
 		parts := strings.SplitN(pkceCookie.Value, ".", 2)
 		if len(parts) != 2 || r.URL.Query().Get("state") != parts[1] {
@@ -138,7 +140,7 @@ func AuthCallback(cfg auth.OIDCConfig, verifier *oidc.IDTokenVerifier, conn *sql
 			return
 		}
 
-		setSessionCookie(w, sessionID, sessionMaxAge)
+		setSessionCookie(w, cfg, sessionID, sessionMaxAge)
 		http.Redirect(w, r, cfg.FrontendURL+"/", http.StatusFound)
 	}
 }
@@ -147,12 +149,12 @@ func AuthCallback(cfg auth.OIDCConfig, verifier *oidc.IDTokenVerifier, conn *sql
 // @Tags auth
 // @Success 204
 // @Router /v1/auth/logout [post]
-func AuthLogout(conn *sql.DB) http.HandlerFunc {
+func AuthLogout(cfg auth.OIDCConfig, conn *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if cookie, err := r.Cookie("sid"); err == nil {
 			_ = db.DeleteSession(r.Context(), conn, cookie.Value)
 		}
-		clearSessionCookie(w)
+		clearSessionCookie(w, cfg)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
