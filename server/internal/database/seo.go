@@ -182,12 +182,6 @@ var yoastGluedSeparatorPattern = regexp.MustCompile(`([-|\x{2013}\x{2014}])(%%)`
 // sitting next to each other.
 var yoastSeparatorRunPattern = regexp.MustCompile(`(?:\s*-\s*){2,}`)
 
-// HasYoastVariables reports whether a value still carries an unexpanded Yoast
-// template variable.
-func HasYoastVariables(value string) bool {
-	return yoastVariablePattern.MatchString(value)
-}
-
 // ExpandYoastTitle turns a Yoast SEO title template into finished text.
 //
 // WordPress stored an article's SEO title as a template rather than as a title

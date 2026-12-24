@@ -26,7 +26,7 @@ func TestVerifySlackRequest_AcceptsAValidSignature(t *testing.T) {
 	ts := "1700000000"
 	body := "payload=%7B%22type%22%3A%22block_actions%22%7D"
 
-	if !verifySlackRequest(testSigningSecret, ts, body, signSlackBody(testSigningSecret, ts, body), now) {
+	if slackVerificationFailure(testSigningSecret, ts, body, signSlackBody(testSigningSecret, ts, body), now) != "" {
 		t.Fatal("expected a correctly signed request to verify")
 	}
 }
@@ -36,7 +36,7 @@ func TestVerifySlackRequest_RejectsTamperedBody(t *testing.T) {
 	ts := "1700000000"
 	signature := signSlackBody(testSigningSecret, ts, "payload=original")
 
-	if verifySlackRequest(testSigningSecret, ts, "payload=tampered", signature, now) {
+	if slackVerificationFailure(testSigningSecret, ts, "payload=tampered", signature, now) == "" {
 		t.Fatal("expected a body that does not match the signature to be rejected")
 	}
 }
@@ -46,7 +46,7 @@ func TestVerifySlackRequest_RejectsWrongSecret(t *testing.T) {
 	ts := "1700000000"
 	body := "payload=x"
 
-	if verifySlackRequest(testSigningSecret, ts, body, signSlackBody("not-the-secret", ts, body), now) {
+	if slackVerificationFailure(testSigningSecret, ts, body, signSlackBody("not-the-secret", ts, body), now) == "" {
 		t.Fatal("expected a signature from another secret to be rejected")
 	}
 }
@@ -63,7 +63,7 @@ func TestVerifySlackRequest_RejectsStaleAndFutureTimestamps(t *testing.T) {
 			ts := "1700000000"
 			now := signedAt.Add(-skew)
 
-			if verifySlackRequest(testSigningSecret, ts, body, signSlackBody(testSigningSecret, ts, body), now) {
+			if slackVerificationFailure(testSigningSecret, ts, body, signSlackBody(testSigningSecret, ts, body), now) == "" {
 				t.Fatalf("expected a %s timestamp to be rejected", name)
 			}
 		})
@@ -80,7 +80,7 @@ func TestVerifySlackRequest_RejectsMissingParts(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			if verifySlackRequest(c[0], c[1], c[2], c[3], now) {
+			if slackVerificationFailure(c[0], c[1], c[2], c[3], now) == "" {
 				t.Fatal("expected verification to fail")
 			}
 		})
