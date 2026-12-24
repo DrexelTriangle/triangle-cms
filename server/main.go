@@ -370,7 +370,7 @@ func main() {
 		slog.Info("OIDC authentication enabled", "issuer", issuerURL)
 	} else {
 		slog.Warn("AUTH DISABLED: OIDC_ISSUER_URL not set")
-		slog.Warn("AUTH DISABLED: protected routes are NOT registered; only public read routes are available")
+		slog.Warn("AUTH DISABLED: nobody can sign in; only the public routes are available")
 	}
 
 	spamChecker, err := akismetCheckerFromEnv()
