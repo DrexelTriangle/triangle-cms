@@ -63,7 +63,9 @@ func scanQuiz(row interface{ Scan(...any) error }) (*models.Quiz, error) {
 // attachCounts fills Counts with one zero-filled slice per question, then
 // overlays the stored rows for the current version. Zero-filling means the
 // site can index counts[q][a] without checking for missing rows.
-func attachCounts(ctx context.Context, conn *sql.DB, q *models.Quiz) error {
+func attachCounts(ctx context.Context, conn interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, q *models.Quiz) error {
 	q.Counts = make([][]int64, len(q.Definition.Questions))
 	for i, question := range q.Definition.Questions {
 		q.Counts[i] = make([]int64, len(question.Answers))
@@ -114,7 +116,9 @@ func GetPublishedQuizBySlug(ctx context.Context, conn *sql.DB, slug string) (*mo
 	return q, attachCounts(ctx, conn, q)
 }
 
-func GetPublishedQuizzesByIDs(ctx context.Context, conn *sql.DB, ids []int64) (map[int64]*models.Quiz, error) {
+func GetPublishedQuizzesByIDs(ctx context.Context, conn interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, ids []int64) (map[int64]*models.Quiz, error) {
 	out := map[int64]*models.Quiz{}
 	if len(ids) == 0 {
 		return out, nil

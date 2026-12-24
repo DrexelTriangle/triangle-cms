@@ -565,53 +565,101 @@ func IsVectorSearchUnavailableError(err error) bool {
 	return strings.Contains(lowered, "article_embeddings") && strings.Contains(lowered, "doesn't exist")
 }
 
-func nextArticleAuthorLinkIDTx(ctx context.Context, tx *sql.Tx) (int64, error) {
-	var nextID int64
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(id), 0) + 1 FROM articles_authors").Scan(&nextID); err != nil {
-		return 0, err
-	}
-	return nextID, nil
+// ReplaceArticleAuthors rewrites one article's byline: the articles_authors
+// links and the denormalized `authors`/`author_ids` columns, in one
+// transaction.
+//
+// Link ids come from AUTO_INCREMENT (see EnsureArticleAuthorsAutoIncrement).
+// They used to be MAX(id)+1, read inside the transaction, so two concurrent
+// saves read the same maximum and one failed with a duplicate key. Nothing
+// reads articles_authors.id, so the values themselves do not matter.
+func ReplaceArticleAuthors(ctx context.Context, conn *sql.DB, articleID int64, authorIDs []int64) error {
+	return RunArticleWriteTx(ctx, conn, func(tx *sql.Tx) error {
+		return ReplaceArticleAuthorsTx(ctx, tx, articleID, authorIDs)
+	})
 }
 
-func ReplaceArticleAuthors(ctx context.Context, conn *sql.DB, articleID int64, authorIDs []int64) error {
-	tx, err := conn.BeginTx(ctx, nil)
+// ArticleWriteConn is what RunArticleWriteTx runs on: the pool (*sql.DB), or a
+// dedicated *sql.Conn when the caller holds a GET_LOCK that must outlive the
+// commit (article create holds its slug lock that way).
+type ArticleWriteConn interface {
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// RunArticleWriteTx runs fn in one articleWriteTxOptions transaction and
+// commits it, so an article write lands whole or not at all: the row, its
+// byline, its categories index and the taxonomy counts. fn must do nothing
+// outside tx, because it can run twice.
+//
+// The one retry: the ETL recreates articles_authors without AUTO_INCREMENT on
+// every reseed, and the boot migration only runs at the next start. Rather
+// than fail every byline save until then, a write that hits that (error 1364)
+// is rolled back, the migration applied (outside the transaction: DDL would
+// commit it), and fn run again.
+func RunArticleWriteTx(ctx context.Context, conn ArticleWriteConn, fn func(tx *sql.Tx) error) error {
+	err := runArticleWriteTxOnce(ctx, conn, fn)
+	if !isMissingArticleAuthorIDDefault(err) {
+		return err
+	}
+	if ensureErr := EnsureArticleAuthorsAutoIncrement(ctx, conn); ensureErr != nil {
+		return fmt.Errorf("%w (and making articles_authors.id AUTO_INCREMENT failed: %v)", err, ensureErr)
+	}
+	return runArticleWriteTxOnce(ctx, conn, fn)
+}
+
+func runArticleWriteTxOnce(ctx context.Context, conn ArticleWriteConn, fn func(tx *sql.Tx) error) error {
+	tx, err := conn.BeginTx(ctx, articleWriteTxOptions())
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		}
-	}()
+	// Unconditional: Rollback after a successful Commit is a no-op.
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
-	if _, err = tx.ExecContext(ctx, "DELETE FROM articles_authors WHERE articles_id = ?", articleID); err != nil {
+// articleWriteTxOptions is the isolation level for article write transactions,
+// which rewrite the derived rows (articles_authors, article_categories) with
+// DELETE-then-INSERT.
+//
+// READ COMMITTED, because under the default REPEATABLE READ the DELETE's search
+// on the articles_id index takes next-key (gap) locks, and two saves of
+// neighbouring articles then block each other's INSERT into the shared gap and
+// deadlock (Error 1213). Under READ COMMITTED InnoDB locks only the rows it
+// deletes. Replication-safe because DB1/DB2 run binlog_format=ROW.
+func articleWriteTxOptions() *sql.TxOptions {
+	return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+}
+
+// ReplaceArticleAuthorsTx is ReplaceArticleAuthors inside the caller's
+// transaction, for the article write paths that commit the byline together
+// with the row it belongs to.
+func ReplaceArticleAuthorsTx(ctx context.Context, tx *sql.Tx, articleID int64, authorIDs []int64) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM articles_authors WHERE articles_id = ?", articleID); err != nil {
 		return err
 	}
 
-	authorNames := make([]string, 0, len(authorIDs))
+	authorNames, err := authorDisplayNamesTx(ctx, tx, authorIDs)
+	if err != nil {
+		return err
+	}
+
 	if len(authorIDs) > 0 {
-		nextID, err := nextArticleAuthorLinkIDTx(ctx, tx)
-		if err != nil {
-			return err
-		}
-
+		placeholders := make([]string, len(authorIDs))
+		args := make([]any, 0, len(authorIDs)*2)
 		for i, authorID := range authorIDs {
-			linkID := nextID + int64(i)
-			if _, err = tx.ExecContext(
-				ctx,
-				"INSERT INTO articles_authors (id, author_id, articles_id) VALUES (?, ?, ?)",
-				linkID,
-				authorID,
-				articleID,
-			); err != nil {
-				return fmt.Errorf("insert article author relation %s: %w", strconv.FormatInt(authorID, 10), err)
-			}
-
-			var displayName string
-			if err = tx.QueryRowContext(ctx, "SELECT `display_name` FROM `authors` WHERE `id` = ?", authorID).Scan(&displayName); err != nil {
-				return fmt.Errorf("lookup author %s: %w", strconv.FormatInt(authorID, 10), err)
-			}
-			authorNames = append(authorNames, displayName)
+			placeholders[i] = "(?, ?)"
+			args = append(args, authorID, articleID)
+		}
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO articles_authors (author_id, articles_id) VALUES "+strings.Join(placeholders, ", "),
+			args...,
+		); err != nil {
+			return fmt.Errorf("insert article author relations: %w", err)
 		}
 	}
 
@@ -625,7 +673,7 @@ func ReplaceArticleAuthors(ctx context.Context, conn *sql.DB, articleID int64, a
 	if err != nil {
 		return fmt.Errorf("marshal author ids: %w", err)
 	}
-	if _, err = tx.ExecContext(
+	if _, err := tx.ExecContext(
 		ctx,
 		"UPDATE articles SET `authors` = ?, `author_ids` = ? WHERE id = ?",
 		FormatTags(authorNames),
@@ -634,22 +682,85 @@ func ReplaceArticleAuthors(ctx context.Context, conn *sql.DB, articleID int64, a
 	); err != nil {
 		return fmt.Errorf("sync denormalized authors: %w", err)
 	}
-
-	return tx.Commit()
+	return nil
 }
 
-func ReplaceArticleAuthorsBySlug(ctx context.Context, conn *sql.DB, slug string, authorIDs []int64) error {
+// authorDisplayNamesTx resolves the byline names in one query, in the order the
+// ids were given (a repeated id repeats its name, as before). An id with no
+// authors row, or with a NULL display_name, is an error, as the per-author
+// lookup it replaces made it: that scanned into a string, which refuses NULL,
+// and a byline with a blank name is not something to write silently.
+func authorDisplayNamesTx(ctx context.Context, tx *sql.Tx, authorIDs []int64) ([]string, error) {
+	if len(authorIDs) == 0 {
+		return []string{}, nil
+	}
+	placeholders := make([]string, len(authorIDs))
+	args := make([]any, len(authorIDs))
+	for i, authorID := range authorIDs {
+		placeholders[i] = "?"
+		args[i] = authorID
+	}
+	rows, err := tx.QueryContext(ctx,
+		"SELECT `id`, `display_name` FROM `authors` WHERE `id` IN ("+strings.Join(placeholders, ", ")+")",
+		args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("lookup authors: %w", err)
+	}
+	byID := make(map[int64]sql.NullString, len(authorIDs))
+	for rows.Next() {
+		var id int64
+		var displayName sql.NullString
+		if err := rows.Scan(&id, &displayName); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("lookup authors: %w", err)
+		}
+		byID[id] = displayName
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("lookup authors: %w", err)
+	}
+	rows.Close()
+
+	names := make([]string, 0, len(authorIDs))
+	for _, authorID := range authorIDs {
+		name, ok := byID[authorID]
+		if !ok {
+			return nil, fmt.Errorf("lookup author %s: %w", strconv.FormatInt(authorID, 10), sql.ErrNoRows)
+		}
+		if !name.Valid {
+			return nil, fmt.Errorf("lookup author %s: display_name is NULL", strconv.FormatInt(authorID, 10))
+		}
+		names = append(names, name.String)
+	}
+	return names, nil
+}
+
+// isMissingArticleAuthorIDDefault reports the error an id-less INSERT gets
+// when articles_authors.id is not AUTO_INCREMENT under strict mode: 1364,
+// "Field 'id' doesn't have a default value".
+func isMissingArticleAuthorIDDefault(err error) bool {
+	var mysqlErr *mysqlDriver.MySQLError
+	// Only the byline link insert omits a NOT NULL `id`; matching the field keeps
+	// any other 1364 from triggering the articles_authors migration and a rerun.
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1364 && strings.Contains(mysqlErr.Message, "'id'")
+}
+
+// ReplaceArticleAuthorsBySlugTx is ReplaceArticleAuthorsTx for a write that
+// addresses the article by slug. A slug that matches nothing is sql.ErrNoRows.
+func ReplaceArticleAuthorsBySlugTx(ctx context.Context, tx *sql.Tx, slug string, authorIDs []int64) error {
 	trimmedSlug := strings.TrimSpace(slug)
 	if trimmedSlug == "" {
 		return sql.ErrNoRows
 	}
 
 	var articleID int64
-	if err := conn.QueryRowContext(ctx, "SELECT `id` FROM `articles` WHERE `slug` = ?", trimmedSlug).Scan(&articleID); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT `id` FROM `articles` WHERE `slug` = ?", trimmedSlug).Scan(&articleID); err != nil {
 		return err
 	}
 
-	return ReplaceArticleAuthors(ctx, conn, articleID, authorIDs)
+	return ReplaceArticleAuthorsTx(ctx, tx, articleID, authorIDs)
 }
 
 // GetArticleContentBySlug reads just the body, for a patch that has to derive

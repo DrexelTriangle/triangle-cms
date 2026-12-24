@@ -257,7 +257,7 @@ func TestCDNPurge_SchedulerReportsAndPurgesDueArticles(t *testing.T) {
 	}
 	rec, waitFlush := installTestPurger(t)
 
-	n, ids, err := db.PublishDueArticles(context.Background(), conn)
+	n, ids, _, err := db.PublishDueArticles(context.Background(), conn)
 	if err != nil {
 		t.Fatal(err)
 	}
