@@ -105,7 +105,7 @@ func resolveUser(w http.ResponseWriter, r *http.Request, verifier *oidc.IDTokenV
 				}
 				slog.Warn("auth: refresh failed", "path", r.URL.Path, "error", err)
 			}
-			slog.Warn("auth: deleting expired/unrefreshable session", "path", r.URL.Path, "session_id", session.ID)
+			slog.Warn("auth: deleting expired/unrefreshable session", "path", r.URL.Path, "user_id", user.ID)
 			_ = db.DeleteSession(r.Context(), conn, session.ID)
 		} else {
 			slog.Warn("auth: session lookup failed", "path", r.URL.Path, "error", err)

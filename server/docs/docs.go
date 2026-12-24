@@ -175,6 +175,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "maximum": 200,
                         "type": "integer",
                         "default": 20,
                         "description": "Max results",
@@ -883,6 +884,7 @@ const docTemplate = `{
                 "summary": "List authors",
                 "parameters": [
                     {
+                        "maximum": 200,
                         "type": "integer",
                         "default": 20,
                         "description": "Max results",
@@ -1215,6 +1217,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "maximum": 200,
                         "type": "integer",
                         "default": 20,
                         "description": "Max results",
@@ -1331,6 +1334,7 @@ const docTemplate = `{
                 "summary": "List published classifieds",
                 "parameters": [
                     {
+                        "maximum": 200,
                         "type": "integer",
                         "default": 50,
                         "description": "Max results",
@@ -1394,6 +1398,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/models.ErrorResponse"
                         }
                     },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/models.ErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -1430,6 +1440,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "maximum": 200,
                         "type": "integer",
                         "default": 25,
                         "description": "Max results",
@@ -1596,6 +1607,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "maximum": 200,
                         "type": "integer",
                         "default": 25,
                         "description": "Max results",
@@ -1998,6 +2010,7 @@ const docTemplate = `{
                 "summary": "List gallery images for the public site",
                 "parameters": [
                     {
+                        "maximum": 200,
                         "type": "integer",
                         "default": 50,
                         "description": "Max results",
@@ -2217,6 +2230,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "maximum": 200,
                         "type": "integer",
                         "default": 50,
                         "description": "Max results",
@@ -2440,6 +2454,7 @@ const docTemplate = `{
                 "summary": "List media for a picker",
                 "parameters": [
                     {
+                        "maximum": 200,
                         "type": "integer",
                         "default": 50,
                         "description": "Max results",
@@ -4772,6 +4787,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "maximum": 200,
                         "type": "integer",
                         "default": 20,
                         "description": "Max results",
@@ -5418,6 +5434,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "maximum": 200,
                         "type": "integer",
                         "default": 20,
                         "description": "Max results",
@@ -7265,7 +7282,7 @@ const docTemplate = `{
                 "classifieds": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/models.Classified"
+                        "$ref": "#/definitions/models.PublicClassified"
                     }
                 }
             }
@@ -8459,6 +8476,35 @@ const docTemplate = `{
                 },
                 "total_votes": {
                     "type": "integer"
+                }
+            }
+        },
+        "models.PublicClassified": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "email": {
+                    "type": "string"
+                },
+                "end_date": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
                 }
             }
         },

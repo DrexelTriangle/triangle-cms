@@ -49,6 +49,16 @@ func HealthReady(conn *sql.DB) http.HandlerFunc {
 	}
 }
 
+const (
+	// maxListLimit is the largest page a listing returns. Scalene's author index
+	// and the dashboard page by exactly this many and advance by what they asked
+	// for, so a lower cap would make them skip rows.
+	maxListLimit = 200
+	// maxSearchOffset is how deep search pages go. Neither the public site nor
+	// the dashboard pages search today.
+	maxSearchOffset = 1000
+)
+
 func intParam(r *http.Request, key string, fallback int) int {
 	v := r.URL.Query().Get(key)
 	if v == "" {
@@ -639,6 +649,7 @@ func listParams(r *http.Request, defaultLimit int) (page, limit, offset int) {
 	if limit <= 0 {
 		limit = defaultLimit
 	}
+	limit = min(limit, maxListLimit)
 
 	page = intParam(r, "page", 0)
 	if page > 0 {
@@ -800,7 +811,7 @@ func parseAuthorIDs(raw any) ([]int64, error) {
 // @Summary List authors
 // @Tags authors
 // @Produce json
-// @Param limit query int false "Max results" default(20)
+// @Param limit query int false "Max results" default(20) maximum(200)
 // @Param offset query int false "Offset"
 // @Param article_id query int false "Filter by article ID"
 // @Param search query string false "Filter by display name, login, or email (substring match)"
@@ -813,15 +824,7 @@ func parseAuthorIDs(raw any) ([]int64, error) {
 func GetAuthors(conn *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		limit := intParam(r, "limit", 20)
-		offset := intParam(r, "offset", 0)
-		page := intParam(r, "page", 0)
-		if page <= 0 {
-			page = 1
-			if limit > 0 {
-				page = (offset / limit) + 1
-			}
-		}
+		page, limit, offset := listParams(r, 20)
 		articleID := intParam(r, "article_id", 0)
 		sortBy := q.Get("sort_by")
 		if _, ok := db.AuthorSortByColumn[sortBy]; !ok {
@@ -1176,7 +1179,7 @@ func RestoreAuthor(conn *sql.DB) http.HandlerFunc {
 // @Produce json
 // @Param slug path string true "Author slug"
 // @Param page query int false "Page number"
-// @Param limit query int false "Max results" default(20)
+// @Param limit query int false "Max results" default(20) maximum(200)
 // @Param offset query int false "Offset"
 // @Param excerpt_words query int false "Max words in excerpt" default(50)
 // @Param section_slug query string false "Filter by section"
@@ -1264,7 +1267,7 @@ func GetAuthorArticles(conn *sql.DB) http.HandlerFunc {
 // @Tags articles
 // @Produce json
 // @Param page query int false "Page number"
-// @Param limit query int false "Max results" default(20)
+// @Param limit query int false "Max results" default(20) maximum(200)
 // @Param offset query int false "Offset"
 // @Param excerpt_words query int false "Max words in excerpt" default(50)
 // @Param author_slug query string false "Filter by author slug"
@@ -1335,7 +1338,7 @@ func GetArticles(conn *sql.DB) http.HandlerFunc {
 // @Produce json
 // @Param section_slug path string true "Section slug"
 // @Param page query int false "Page number"
-// @Param limit query int false "Max results" default(20)
+// @Param limit query int false "Max results" default(20) maximum(200)
 // @Param offset query int false "Offset"
 // @Param excerpt_words query int false "Max words in excerpt" default(50)
 // @Success 200 {object} models.SectionArticlesResponse
@@ -1412,7 +1415,7 @@ func GetSectionArticles(conn *sql.DB) http.HandlerFunc {
 // @Param subsection_slug path string true "Subsection slug"
 // @Param section_slug query string false "Parent section slug"
 // @Param page query int false "Page number"
-// @Param limit query int false "Max results" default(20)
+// @Param limit query int false "Max results" default(20) maximum(200)
 // @Param offset query int false "Offset"
 // @Param excerpt_words query int false "Max words in excerpt" default(50)
 // @Success 200 {object} models.SubsectionArticlesResponse
@@ -1812,7 +1815,7 @@ func appendArticleTypeCondition(conditions *[]string, args *[]any, rawType strin
 // @Tags articles
 // @Produce json
 // @Param q query string true "Search term"
-// @Param limit query int false "Max results" default(20)
+// @Param limit query int false "Max results" default(20) maximum(200)
 // @Param offset query int false "Offset"
 // @Success 200 {array} models.ArticleListItem
 // @Failure 500 {object} models.ErrorResponse
@@ -1832,8 +1835,12 @@ func GetSearch(conn *sql.DB, embedder QueryEmbedder) http.HandlerFunc {
 			return
 		}
 
-		limit := intParam(r, "limit", 20)
-		offset := intParam(r, "offset", 0)
+		_, limit, offset := listParams(r, 20)
+		// Negative only when a huge page number overflowed.
+		if offset < 0 || offset > maxSearchOffset {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
 
 		// The sidecar is on the request path here, so its failures must not be.
 		// A timeout, a cold model, or no sidecar at all costs the semantic half of
@@ -2362,7 +2369,7 @@ func adminCommentResponse(comment db.AdminComment) models.AdminCommentResponse {
 // @Tags comments
 // @Produce json
 // @Param page query int false "Page number"
-// @Param limit query int false "Max results" default(25)
+// @Param limit query int false "Max results" default(25) maximum(200)
 // @Param offset query int false "Offset"
 // @Param status query string false "Filter by status" Enums(all,pending,approved,spam,trash)
 // @Param search query string false "Search comment content, author, email, or article"

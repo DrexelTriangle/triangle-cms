@@ -17,6 +17,7 @@ frontend/reports/
 
 /.env
 frontend/.env
+__pycache__/
 server/data/
 deploy/*.env
 !deploy/*.env.example
