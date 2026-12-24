@@ -327,6 +327,52 @@ func TestCDNPurge_SchedulerRepeatsRecentPurgesAfterARestart(t *testing.T) {
 	}
 }
 
+// Both blue/green slots publish due articles, and each can clear only its own
+// homepage cache. If only the slot that published purged, the live slot could
+// hand its old homepage straight back to Cloudflare. So every slot purges for
+// an article the other one published, once.
+func TestCDNPurge_SchedulerPurgesForTheOtherSlotsArticles(t *testing.T) {
+	conn := articlePatchTestDB(t)
+	seedPurgeTaxonomy(t, conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	seedPurgeArticle(t, conn, "already-live", true)
+	other := seedPurgeArticle(t, conn, "published-by-the-other-slot", false)
+	own := seedPurgeArticle(t, conn, "published-by-this-slot", false)
+
+	calls := make(chan []int64, 100)
+	const interval = 50 * time.Millisecond
+	go db.RunScheduler(ctx, conn, interval, nil, func(ids []int64) { calls <- ids })
+	expectOnce := func(what string, want int64) {
+		t.Helper()
+		select {
+		case ids := <-calls:
+			if !slices.Equal(ids, []int64{want}) {
+				t.Fatalf("%s: purged %v, want only %d", what, ids, want)
+			}
+		case <-time.After(20 * interval):
+			t.Fatalf("%s: never purged", what)
+		}
+		select {
+		case ids := <-calls:
+			t.Fatalf("%s: purged %v again", what, ids)
+		case <-time.After(5 * interval):
+		}
+	}
+	<-calls // the repeat every start makes
+
+	// What the other slot's tick leaves behind.
+	if _, err := conn.ExecContext(ctx, "UPDATE articles SET pub_date = UTC_TIMESTAMP(), scheduled_pub_date = NULL WHERE id = ?", other); err != nil {
+		t.Fatal(err)
+	}
+	expectOnce("the other slot's article", other)
+
+	if _, err := conn.ExecContext(ctx, "UPDATE articles SET scheduled_pub_date = UTC_TIMESTAMP() WHERE id = ?", own); err != nil {
+		t.Fatal(err)
+	}
+	expectOnce("this slot's article", own)
+}
+
 func TestSectionPagesForCategories_IncludesAncestorsAndIgnoresUnrelated(t *testing.T) {
 	conn := articlePatchTestDB(t)
 	seedPurgeTaxonomy(t, conn)
