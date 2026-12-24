@@ -1,0 +1,35 @@
+rules:
+  - id: triangle-sql-built-with-sprintf
+    languages: [go]
+    severity: ERROR
+    mode: taint
+    message: >-
+      SQL text passed to a database call is built with fmt.Sprintf. Formatting
+      values into the statement bypasses the driver's escaping (SQL injection)
+      and defeats MariaDB/MaxScale statement caching. Pass values as `?`
+      placeholders instead. Fixed identifiers (table names, column lists) are
+      fine as string constants joined with `+`; a placeholder list for IN (...)
+      should come from strings.Repeat("?,", n), not from formatting the values.
+    metadata:
+      category: security
+      cwe: "CWE-89: SQL Injection"
+    paths:
+      exclude:
+        - "**/*_test.go"
+    pattern-sources:
+      - pattern: fmt.Sprintf(...)
+    # Only the statement-text position is a sink; a formatted value passed as
+    # a bound argument after it is harmless.
+    pattern-sinks:
+      - patterns:
+          - pattern: $DB.$METHOD($CTX, $SQL, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(QueryContext|QueryRowContext|ExecContext|PrepareContext)$
+          - focus-metavariable: $SQL
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(Query|QueryRow|Exec|Prepare)$
+          - focus-metavariable: $SQL

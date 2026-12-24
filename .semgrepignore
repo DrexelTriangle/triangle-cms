@@ -1,0 +1,10 @@
+# A .semgrepignore replaces semgrep's built-in ignore list, so keep the
+# gitignored paths excluded explicitly.
+:include .gitignore
+
+# Rule test fixtures: they contain deliberate violations, checked by
+# `semgrep --test` (run from inside .semgrep/), not by the repo scan.
+.semgrep/
+
+node_modules/
+frontend/dist/

@@ -2,7 +2,9 @@ package middleware
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -18,6 +20,14 @@ import (
 type contextKey string
 
 const contextKeyUser contextKey = "cms_user"
+
+// sessionFingerprint identifies a session in logs without revealing its id:
+// the first 6 bytes of its SHA-256, hex. Enough to correlate log lines for one
+// session, useless as a cookie.
+func sessionFingerprint(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:6])
+}
 
 func UserFromContext(ctx context.Context) (*models.User, bool) {
 	u, ok := ctx.Value(contextKeyUser).(*models.User)
@@ -105,7 +115,9 @@ func resolveUser(w http.ResponseWriter, r *http.Request, verifier *oidc.IDTokenV
 				}
 				slog.Warn("auth: refresh failed", "path", r.URL.Path, "error", err)
 			}
-			slog.Warn("auth: deleting expired/unrefreshable session", "path", r.URL.Path, "session_id", session.ID)
+			// session.ID is the sid cookie value (a bearer credential) and logs are
+			// shipped off-host, so log only a short non-reversible fingerprint.
+			slog.Warn("auth: deleting expired/unrefreshable session", "path", r.URL.Path, "session_fp", sessionFingerprint(session.ID))
 			_ = db.DeleteSession(r.Context(), conn, session.ID)
 		} else {
 			slog.Warn("auth: session lookup failed", "path", r.URL.Path, "error", err)

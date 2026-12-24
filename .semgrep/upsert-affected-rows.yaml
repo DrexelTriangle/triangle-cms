@@ -1,0 +1,39 @@
+rules:
+  - id: triangle-upsert-result-count
+    languages: [go]
+    severity: ERROR
+    message: >-
+      $METHOD() is read from an INSERT ... ON DUPLICATE KEY UPDATE. It cannot
+      tell an insert from a duplicate here: the server connects with
+      clientFoundRows=true (database.buildDSN), so an unchanged duplicate hit
+      reports 1 row like an insert, and through MaxScale the counters can come
+      back from a replica. Read the row back (insert first, then SELECT ... FOR
+      UPDATE in the same transaction). The one sound use is
+      `ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)` followed by
+      LastInsertId(), which this rule allows.
+    metadata:
+      category: correctness
+      references:
+        - AGENTS.md (Conventions, RowsAffected/LastInsertId)
+    paths:
+      exclude:
+        - "**/*_test.go"
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              $RES, $ERR := $DB.$EXEC(..., "$SQL", ...)
+              ...
+          - pattern-inside: |
+              $RES, $ERR = $DB.$EXEC(..., "$SQL", ...)
+              ...
+      - pattern: $RES.$METHOD()
+      - metavariable-regex:
+          metavariable: $EXEC
+          regex: ^(Exec|ExecContext)$
+      - metavariable-regex:
+          metavariable: $METHOD
+          regex: ^(RowsAffected|LastInsertId)$
+      # An upsert, unless it uses the LAST_INSERT_ID(id) idiom.
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?is)^(?!.*LAST_INSERT_ID\s*\().*ON\s+DUPLICATE\s+KEY

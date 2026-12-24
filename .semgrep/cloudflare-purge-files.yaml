@@ -1,0 +1,21 @@
+rules:
+  - id: triangle-cloudflare-purge-by-url
+    languages: [go]
+    severity: ERROR
+    message: >-
+      Cloudflare purge by exact URL ("files") does not evict HTML on
+      thetriangle.org: the API call succeeds and the stale page keeps being
+      served, which is why internal/cdnpurge never uses it. Purge by
+      "prefixes" (host + path) or by cache "tags", and enqueue paths through
+      internal/cdnpurge rather than calling the purge API directly.
+    metadata:
+      category: correctness
+      references:
+        - server/internal/cdnpurge/cdnpurge.go
+    paths:
+      exclude:
+        - "**/*_test.go"
+    pattern-either:
+      - pattern: 'map[$K]$V{..., "files": $X, ...}'
+      - pattern: '$M["files"] = $X'
+      - pattern-regex: 'json:"files[",]'
