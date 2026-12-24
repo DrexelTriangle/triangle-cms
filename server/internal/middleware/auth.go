@@ -104,6 +104,11 @@ func resolveUser(w http.ResponseWriter, r *http.Request, verifier *oidc.IDTokenV
 					return user, 0, ""
 				}
 				slog.Warn("auth: refresh failed", "path", r.URL.Path, "error", err)
+				// The refresh token may still be good, so keep the session: the
+				// next request tries again instead of forcing a new login.
+				if auth.IsTimeout(err) {
+					return nil, http.StatusUnauthorized, "unauthorized"
+				}
 			}
 			slog.Warn("auth: deleting expired/unrefreshable session", "path", r.URL.Path, "session_id", session.ID)
 			_ = db.DeleteSession(r.Context(), conn, session.ID)
