@@ -491,6 +491,131 @@ func TestWorker_NeverResendsACopyInterruptedMidSend(t *testing.T) {
 	}
 }
 
+// stallMidSend makes sender's first send outlast its lease: other runs in the
+// meantime, and the send then fails with an error worth retrying.
+func stallMidSend(t *testing.T, conn *sql.DB, sender *fakeSender, issueID int64, other func()) {
+	t.Helper()
+	stalled := false
+	sender.fail = func(string) error {
+		if stalled {
+			return nil
+		}
+		stalled = true
+		if _, err := conn.Exec("UPDATE newsletters SET send_lease_until = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 SECOND) WHERE id = ?", issueID); err != nil {
+			t.Error(err)
+		}
+		other()
+		return errors.New("gmail send: 429 rateLimitExceeded")
+	}
+}
+
+// A sender that outlives its lease must not put its copy back in the queue of
+// an issue another slot has finished: nothing looks at that queue again, so
+// the copy would wait for ever and never show as failed.
+func TestWorker_ALateFailureNeverReopensAFinishedIssue(t *testing.T) {
+	conn := workerTestDB(t)
+	addSubscriber(t, conn, "first@example.org", models.SubscriberStatusConfirmed)
+	addSubscriber(t, conn, "second@example.org", models.SubscriberStatusConfirmed)
+	id := scheduleIssue(t, conn, time.Minute)
+	ctx := context.Background()
+
+	stalled, other := &fakeSender{}, &fakeSender{}
+	stallMidSend(t, conn, stalled, id, func() {
+		if err := newWorker(conn, other, "other").Tick(ctx); err != nil {
+			t.Error(err)
+		}
+		if status, _ := issueState(t, conn, id); status != models.NewsletterStatusSent {
+			t.Errorf("the other slot should have finished the issue, got %s", status)
+		}
+	})
+	if err := newWorker(conn, stalled, "stalled").Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	got := deliveryStatuses(t, conn, id)
+	if got["first@example.org"] != db.DeliveryStatusFailed || got["second@example.org"] != db.DeliveryStatusSent {
+		t.Fatalf("expected the stalled copy failed and the other sent, got %v", got)
+	}
+	// The sender knows this copy never went, which says more than the
+	// "may or may not have been delivered" the other slot left.
+	var reason string
+	if err := conn.QueryRow("SELECT error FROM newsletter_deliveries WHERE newsletter_id = ? AND status = ?", id, db.DeliveryStatusFailed).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reason, "rateLimitExceeded") {
+		t.Errorf("expected the sender's own error, got %q", reason)
+	}
+}
+
+// While the issue is still being sent, the same late failure is retried: the
+// sender knows the copy did not go, so the reader should get it, once.
+func TestWorker_ALateFailureIsRetriedWhileTheIssueIsStillSending(t *testing.T) {
+	conn := workerTestDB(t)
+	addSubscriber(t, conn, "first@example.org", models.SubscriberStatusConfirmed)
+	addSubscriber(t, conn, "second@example.org", models.SubscriberStatusConfirmed)
+	id := scheduleIssue(t, conn, time.Minute)
+	ctx := context.Background()
+
+	stalled, other := &fakeSender{}, &fakeSender{}
+	stallMidSend(t, conn, stalled, id, func() {
+		// The other slot takes the issue over but has not sent anything yet.
+		if _, ok, err := db.AcquireNewsletterSend(ctx, conn, "other", time.Minute); err != nil || !ok {
+			t.Errorf("take over: %v %v", ok, err)
+		}
+	})
+	if err := newWorker(conn, stalled, "stalled").Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := newWorker(conn, other, "other").Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := other.recipients(); len(stalled.sent) != 0 || got["first@example.org"] != 1 || got["second@example.org"] != 1 {
+		t.Fatalf("expected one copy each from the other slot, got %v and %v", stalled.recipients(), got)
+	}
+	if status, recipients := issueState(t, conn, id); status != models.NewsletterStatusSent || recipients != 2 {
+		t.Fatalf("expected sent to 2, got %s to %d", status, recipients)
+	}
+}
+
+// A failure belongs to one claim. Recording it late must not touch a newer
+// claim on the same copy, or the copy could be claimed again while the newer
+// one is still going out.
+func TestFinishNewsletterDelivery_IgnoresAnOlderClaim(t *testing.T) {
+	conn := workerTestDB(t)
+	addSubscriber(t, conn, "reader@example.org", models.SubscriberStatusConfirmed)
+	id := scheduleIssue(t, conn, time.Minute)
+	ctx := context.Background()
+	if _, err := db.StartDueNewsletter(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := db.AcquireNewsletterSend(ctx, conn, "a", time.Minute); err != nil || !ok {
+		t.Fatalf("acquire: %v %v", ok, err)
+	}
+	claim := func() db.ClaimedDelivery {
+		t.Helper()
+		d, outcome, err := db.ClaimNewsletterDelivery(ctx, conn, id, "a", time.Minute, 100)
+		if err != nil || outcome != db.DeliveryClaimed {
+			t.Fatalf("claim: %v %v", outcome, err)
+		}
+		return d
+	}
+
+	older := claim()
+	if err := db.FinishNewsletterDelivery(ctx, conn, older, db.DeliveryDeferred, "busy"); err != nil {
+		t.Fatal(err)
+	}
+	claim()
+	for _, late := range []db.DeliveryResult{db.DeliveryDeferred, db.DeliveryRejected} {
+		if err := db.FinishNewsletterDelivery(ctx, conn, older, late, "late"); err != nil {
+			t.Fatal(err)
+		}
+		if got := deliveryStatuses(t, conn, id)["reader@example.org"]; got != db.DeliveryStatusSending {
+			t.Errorf("an older claim's result %d moved the newer claim to %q", late, got)
+		}
+	}
+}
+
 func TestWorker_SkipsReadersWhoUnsubscribeMidSend(t *testing.T) {
 	conn := workerTestDB(t)
 	addSubscriber(t, conn, "stays@example.org", models.SubscriberStatusConfirmed)
