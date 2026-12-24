@@ -54,6 +54,34 @@ The local stack in the repo-root `docker-compose.yml` keeps its own Prometheus
 services were removed when their shared configs moved, so `docker compose logs`
 is the local log story.
 
+### Tracing (opt-in)
+
+The backend can export OpenTelemetry traces over OTLP/HTTP. It is **off unless
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set** in `cms.env`; off means no exporter,
+goroutine or connection, and the request path is unchanged. When on, each
+request gets a server span named by route pattern (`GET /v1/articles/{slug}`,
+never the raw path), continuing a W3C `traceparent` from the gateway; SQL
+statements inside a request become child spans (statement text only, never
+argument values); outgoing calls to Cloudflare purge/warm, imaging, embeddings,
+the Instagram scraper, Slack, Gmail, Akismet, the OIDC token endpoint and media
+sideloads become client spans; and log lines written with a request context
+(the `http request` line, panics, some handler errors) carry `trace_id` and
+`span_id` so Loki and Tempo can be joined. `/metrics` and `/v1/health*` are not
+traced.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` (or `_TRACES_ENDPOINT`) | empty = off | OTLP/HTTP collector base URL, e.g. `http://alloy:4318` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | empty | `key=value,...` auth headers for the collector |
+| `OTEL_TRACES_SAMPLER` / `_ARG` | `parentbased_always_on` | standard sampler names, e.g. `parentbased_traceidratio` + `0.1` |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | `triangle-cms-backend` | override resource attributes; `CMS_SLOT` is added as `deployment.slot` |
+| `OTEL_SDK_DISABLED=true` / `OTEL_TRACES_EXPORTER=none` | | force off |
+
+Only `http/protobuf` is built in; `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` logs an
+error at startup and leaves tracing off (it never stops the backend). The
+compose file passes through the variables in the table's first three rows; add
+others to `compose.cms.yml` before relying on them.
+
 ### Reading blue/green logs in Grafana
 
 Both slots run all the time, only one receives traffic, and **nothing in the log

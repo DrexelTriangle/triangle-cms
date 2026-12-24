@@ -42,6 +42,8 @@ import (
 	"time"
 
 	"server/internal/metrics"
+
+	"server/internal/telemetry"
 )
 
 const (
@@ -139,7 +141,7 @@ func New(cfg Config) (*Purger, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: requestTimeout}
+		client = telemetry.WrapClient(&http.Client{Timeout: requestTimeout})
 	}
 	var w *warmer
 	if !cfg.NoWarm {

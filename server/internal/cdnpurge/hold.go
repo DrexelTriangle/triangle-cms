@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"server/internal/metrics"
+
+	"server/internal/telemetry"
 )
 
 // When the public site's origin is unreachable, Cloudflare's cached copies are
@@ -36,11 +38,11 @@ func newHealthClient(client *http.Client) *http.Client {
 	if client != nil {
 		return client
 	}
-	return &http.Client{
+	return telemetry.WrapClient(&http.Client{
 		Timeout: healthTimeout,
 		// A redirect is an answer from a live origin; don't chase it.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	})
 }
 
 // originDown reports whether readers' uncached requests are failing. It goes

@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"server/internal/telemetry"
 )
 
 var ErrDisabled = errors.New("scraper: no sidecar configured")
@@ -26,7 +28,7 @@ type Client struct {
 func New(baseURL string, timeout time.Duration) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		http:    &http.Client{Timeout: timeout},
+		http:    telemetry.WrapClient(&http.Client{Timeout: timeout}),
 	}
 }
 

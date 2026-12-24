@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"server/internal/telemetry"
 )
 
 // ErrDisabled is returned when no sidecar is configured.
@@ -46,7 +48,7 @@ type Client struct {
 func New(baseURL string, timeout time.Duration) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		http:    &http.Client{Timeout: timeout},
+		http:    telemetry.WrapClient(&http.Client{Timeout: timeout}),
 	}
 }
 

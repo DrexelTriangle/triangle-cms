@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"server/internal/telemetry"
+
 	_ "github.com/go-sql-driver/mysql"
 )
 
@@ -63,7 +65,8 @@ func maxOpenConns() int {
 
 func InitializeConnection(ctx context.Context, dbName, user, password, host string, port int) (*sql.DB, error) {
 	dataSourceName := buildDSN(dbName, user, password, host, port)
-	db, err := sql.Open("mysql", dataSourceName)
+	// Plain sql.Open unless tracing is on; see telemetry.OpenDB.
+	db, err := telemetry.OpenDB("mysql", dataSourceName)
 	if err != nil {
 		return nil, fmt.Errorf("open mysql connection: %w", err)
 	}

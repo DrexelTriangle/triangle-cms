@@ -64,7 +64,8 @@ func Logging(next http.Handler) http.Handler {
 			)
 		}
 
-		slog.Info("http request", args...)
+		// Context variant: carries trace_id/span_id when tracing is on.
+		slog.InfoContext(r.Context(), "http request", args...)
 	})
 }
 
@@ -72,7 +73,7 @@ func Recovery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if err := recover(); err != nil {
-				slog.Error("panic recovered",
+				slog.ErrorContext(r.Context(), "panic recovered",
 					"panic", err,
 					"method", r.Method,
 					"path", r.URL.Path,

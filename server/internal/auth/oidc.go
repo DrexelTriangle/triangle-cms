@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"server/internal/telemetry"
 )
 
 type OIDCConfig struct {
@@ -47,7 +49,7 @@ func exchangeTokens(ctx context.Context, tokenURL string, params url.Values) (To
 		return TokenResponse{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := telemetry.WrapClient(http.DefaultClient).Do(req)
 	if err != nil {
 		return TokenResponse{}, err
 	}
