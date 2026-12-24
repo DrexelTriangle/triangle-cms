@@ -181,6 +181,24 @@ func RunScheduler(ctx context.Context, conn *sql.DB, interval time.Duration, log
 		}
 	}
 
+	// Purges wait in memory, so a process that died may have lost some, and no
+	// later tick sees those articles as due. Report the recent ones once more:
+	// repeating a purge is harmless. This waits for the first interval so that a
+	// backend that keeps crashing doesn't empty the cache at every boot, just
+	// when the cached pages are the ones that still load.
+	repeated := onPublished == nil
+	repeatRecent := func() {
+		ids, err := recentlyPublishedArticles(ctx, conn)
+		if err != nil {
+			logger.Error("listing recent articles to purge again failed", "error", err)
+			return
+		}
+		repeated = true
+		if len(ids) > 0 {
+			onPublished(ids)
+		}
+	}
+
 	run()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -189,7 +207,35 @@ func RunScheduler(ctx context.Context, conn *sql.DB, interval time.Duration, log
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if !repeated {
+				repeatRecent()
+			}
 			run()
 		}
 	}
+}
+
+// repeatPurgeHours is how far back a restarted scheduler repeats purges: long
+// enough for one held through an outage of the public site, short enough to be
+// a handful of articles.
+const repeatPurgeHours = 24
+
+func recentlyPublishedArticles(ctx context.Context, conn *sql.DB) ([]int64, error) {
+	rows, err := conn.QueryContext(ctx, `
+		SELECT id FROM articles
+		WHERE pub_date >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR) AND archived_at IS NULL
+		ORDER BY id`, repeatPurgeHours)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
