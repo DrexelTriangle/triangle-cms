@@ -13,6 +13,10 @@ version from `server/Dockerfile` and fails on any diff. The image build already
 regenerates the spec, so the binary is always current; this guards the
 *committed* copy, which is what `pages.yml` publishes.
 
+`ci.yml`'s `route-contract` job tests `tools/cmsmodel` and fails when
+`docs/model/contract.txt` no longer matches the server code. To fix it, run
+`go -C tools/cmsmodel run . -repo ../..` from the repo root and commit the file.
+
 `publish.yml` runs only from a successful `CI` workflow run on `main` that was
 triggered by a trusted push. It validates
 `github.event.workflow_run.head_sha` as a 40-character hexadecimal SHA and
