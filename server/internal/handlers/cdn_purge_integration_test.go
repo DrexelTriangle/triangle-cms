@@ -279,6 +279,54 @@ func TestCDNPurge_SchedulerReportsAndPurgesDueArticles(t *testing.T) {
 	}
 }
 
+// Queued purges are only in memory, and a later tick no longer sees a published
+// article as due. So a process that died with the purge queued has to queue it
+// again when it comes back, or the homepage and section pages miss the article
+// for as long as Cloudflare keeps them.
+func TestCDNPurge_SchedulerRepeatsRecentPurgesAfterARestart(t *testing.T) {
+	conn := articlePatchTestDB(t)
+	seedPurgeTaxonomy(t, conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	published := seedPurgeArticle(t, conn, "published-before-the-crash", false)
+	old := seedPurgeArticle(t, conn, "last-week", true)
+	archived := seedPurgeArticle(t, conn, "archived", true)
+	seedPurgeArticle(t, conn, "a-draft", false)
+	for query, id := range map[string]int64{
+		// What a process that published it and died before purging leaves behind.
+		"UPDATE articles SET pub_date = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 MINUTE) WHERE id = ?": published,
+		"UPDATE articles SET pub_date = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY) WHERE id = ?":    old,
+		"UPDATE articles SET archived_at = UTC_TIMESTAMP() WHERE id = ?":                           archived,
+	} {
+		if _, err := conn.ExecContext(ctx, query, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	calls := make(chan []int64, 100)
+	const interval = 50 * time.Millisecond
+	started := time.Now()
+	go db.RunScheduler(ctx, conn, interval, nil, func(ids []int64) { calls <- ids })
+	select {
+	case ids := <-calls:
+		if !slices.Equal(ids, []int64{published}) {
+			t.Fatalf("purged %v after the restart, want only %d", ids, published)
+		}
+		// Not at boot: a backend that keeps crashing would empty the cache each
+		// time, just when readers need it.
+		if time.Since(started) < interval {
+			t.Fatal("purged before the process had been up for one interval")
+		}
+	case <-ctx.Done():
+		t.Fatal("the restarted scheduler never purged the article")
+	}
+	select {
+	case ids := <-calls:
+		t.Fatalf("purged %v a second time", ids)
+	case <-time.After(5 * interval):
+	}
+}
+
 func TestSectionPagesForCategories_IncludesAncestorsAndIgnoresUnrelated(t *testing.T) {
 	conn := articlePatchTestDB(t)
 	seedPurgeTaxonomy(t, conn)
