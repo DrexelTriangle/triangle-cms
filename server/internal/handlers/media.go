@@ -821,7 +821,7 @@ func mediaIDParam(r *http.Request) (int64, bool) {
 // @Tags media
 // @Produce json
 // @Param page query int false "Page number"
-// @Param limit query int false "Max results" default(50)
+// @Param limit query int false "Max results" default(50) maximum(200)
 // @Param offset query int false "Offset"
 // @Param search query string false "Filter by file name, alt text, or caption"
 // @Param mime_type query string false "Filter by MIME type; a trailing slash (image/) matches the family"
@@ -858,7 +858,7 @@ func GetMedia(conn *sql.DB) http.Handler {
 // @Summary List media for a picker
 // @Tags media
 // @Produce json
-// @Param limit query int false "Max results" default(50)
+// @Param limit query int false "Max results" default(50) maximum(200)
 // @Param offset query int false "Offset"
 // @Param search query string false "Filter by file name, alt text, or caption"
 // @Success 200 {object} models.MediaGalleryResponse
@@ -908,7 +908,7 @@ func GetMediaGallery(conn *sql.DB) http.Handler {
 // @Summary List gallery images for the public site
 // @Tags media
 // @Produce json
-// @Param limit query int false "Max results" default(50)
+// @Param limit query int false "Max results" default(50) maximum(200)
 // @Param offset query int false "Offset"
 // @Success 200 {object} models.MediaGalleryResponse
 // @Failure 500 {object} models.ErrorResponse

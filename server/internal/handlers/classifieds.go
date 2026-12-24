@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -20,6 +21,8 @@ import (
 const (
 	maxClassifiedMessageLength = 2000
 	maxClassifiedFieldLength   = 255
+	// Twice what the longest valid submission can take as JSON.
+	maxClassifiedBodyBytes = 32 << 10
 )
 
 // GetClassifieds is the public listing: approved and unexpired only.
@@ -27,7 +30,7 @@ const (
 // @Summary List published classifieds
 // @Tags classifieds
 // @Produce json
-// @Param limit query int false "Max results" default(50)
+// @Param limit query int false "Max results" default(50) maximum(200)
 // @Param offset query int false "Offset"
 // @Success 200 {object} models.ClassifiedsResponse
 // @Failure 500 {object} models.ErrorResponse
@@ -67,12 +70,19 @@ const classifiedNotifyTimeout = 10 * time.Second
 // @Param body body models.ClassifiedSubmitRequest true "Classified submission"
 // @Success 201 {object} models.Classified
 // @Failure 400 {object} models.ErrorResponse
+// @Failure 413 {object} models.ErrorResponse
 // @Failure 500 {object} models.ErrorResponse
 // @Router /v1/classifieds [post]
 func PostClassified(conn *sql.DB, notifier slack.Notifier) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxClassifiedBodyBytes)
 		var body models.ClassifiedSubmitRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeError(w, http.StatusRequestEntityTooLarge, "submission is too large")
+				return
+			}
 			writeError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -151,7 +161,7 @@ func notifyClassifiedSubmitted(notifier slack.Notifier, c models.Classified) {
 // @Tags classifieds
 // @Produce json
 // @Param status query string false "Filter by status" Enums(pending, approved, rejected)
-// @Param limit query int false "Max results" default(25)
+// @Param limit query int false "Max results" default(25) maximum(200)
 // @Param offset query int false "Offset"
 // @Success 200 {object} models.ClassifiedsManageResponse
 // @Failure 400 {object} models.ErrorResponse
