@@ -170,6 +170,8 @@ func SearchArticlesHybrid(ctx context.Context, conn *sql.DB, term string, queryV
 	}
 
 	fused := fuseByReciprocalRank(lexicalIDs, vectorIDs)
+	// A negative offset means the first page, as it does on the lexical path.
+	offset = max(offset, 0)
 	if offset >= len(fused) {
 		return []models.Article{}, nil
 	}

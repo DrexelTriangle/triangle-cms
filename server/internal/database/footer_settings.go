@@ -367,7 +367,13 @@ func CanonicalFooterVisibleFrom(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("visible_from %q must be an RFC3339 timestamp with a UTC offset (e.g. 2026-10-10T09:00:00-04:00)", trimmed)
 	}
-	return parsed.UTC().Format(time.RFC3339), nil
+	parsed = parsed.UTC()
+	// An offset can carry the date out of the years RFC 3339 can write. Stored,
+	// it would not parse again, and the reader clears what it cannot parse.
+	if year := parsed.Year(); year < 0 || year > 9999 {
+		return "", fmt.Errorf("visible_from %q is outside the years 0000 to 9999 in UTC", trimmed)
+	}
+	return parsed.Format(time.RFC3339), nil
 }
 
 // normalizeFooterColumns trims the menu and drops entries that would render as

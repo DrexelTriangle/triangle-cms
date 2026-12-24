@@ -186,6 +186,15 @@ func TestAppendArticleTypeCondition_Negated(t *testing.T) {
 	}
 }
 
+// (page-1)*limit used to overflow: this page wrapped to offset 0 and got the
+// first page back.
+func TestListParams_HugePageIsPastTheEnd(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/v1/articles?limit=4&page=4611686018427387905", nil)
+	if _, _, offset := listParams(req, 20); offset != maxListOffset {
+		t.Fatalf("offset = %d, want %d", offset, maxListOffset)
+	}
+}
+
 func TestTaxonomyCountSlugs_CanonicalizesAndDedupes(t *testing.T) {
 	got := taxonomyCountSlugs([]string{
 		"News",

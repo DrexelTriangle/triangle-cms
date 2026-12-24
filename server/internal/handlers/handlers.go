@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -634,6 +635,10 @@ func isValidCanonicalSlug(slug string) bool {
 	return db.IsCanonicalSlug(strings.TrimSpace(slug))
 }
 
+// maxListOffset is past the end of any table, and one short of the largest int
+// so that turning it back into a page number cannot overflow.
+const maxListOffset = math.MaxInt - 1
+
 func listParams(r *http.Request, defaultLimit int) (page, limit, offset int) {
 	limit = intParam(r, "limit", defaultLimit)
 	if limit <= 0 {
@@ -642,12 +647,12 @@ func listParams(r *http.Request, defaultLimit int) (page, limit, offset int) {
 
 	page = intParam(r, "page", 0)
 	if page > 0 {
-		offset = (page - 1) * limit
-	} else {
-		offset = intParam(r, "offset", 0)
-		if offset < 0 {
-			offset = 0
+		offset = maxListOffset
+		if page-1 <= maxListOffset/limit {
+			offset = (page - 1) * limit
 		}
+	} else {
+		offset = min(max(intParam(r, "offset", 0), 0), maxListOffset)
 		page = (offset / limit) + 1
 	}
 	return page, limit, offset

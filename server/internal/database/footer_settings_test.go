@@ -168,6 +168,12 @@ func TestCanonicalFooterVisibleFrom(t *testing.T) {
 			t.Errorf("CanonicalFooterVisibleFrom(%q) = %q, want an error", bad, got)
 		}
 	}
+
+	// In UTC this is the year 10000, which cannot be read back. Storing it would
+	// show a link meant for "never" at once.
+	if got, err := CanonicalFooterVisibleFrom("9999-12-31T23:59:59-05:00"); err == nil {
+		t.Errorf("a date past 9999 in UTC was stored as %q, want an error", got)
+	}
 }
 
 // The CMS serves a future schedule as-is; hiding the entry is the public
