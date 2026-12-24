@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html"
 	"strconv"
@@ -181,22 +182,49 @@ func StaleEmbeddingArticles(ctx context.Context, conn *sql.DB, limit int) ([]Emb
 	return sources, rows.Err()
 }
 
-// SaveArticleEmbedding upserts one vector.
+// SaveArticleEmbedding upserts one vector. hash is of the text it was made from.
+//
+// Embedding takes seconds, so the article may have been edited since that text
+// was read. The vector is still worth saving, but then updated_at must not pass
+// the edit's mod_date, or StaleEmbeddingArticles would never look at the
+// article again. The text is read back in the same transaction, locked, so it
+// comes from the primary and no save can land before the vector does.
 func SaveArticleEmbedding(ctx context.Context, conn *sql.DB, articleID int64, vector []float32, hash, model string) error {
 	if len(vector) != EmbeddingDimensions {
 		return fmt.Errorf("embedding has %d dimensions, want %d", len(vector), EmbeddingDimensions)
 	}
 
-	_, err := conn.ExecContext(ctx, `
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var title, tags, body sql.NullString
+	err = tx.QueryRowContext(ctx, "SELECT `title`, `tags`, `text` FROM articles WHERE id = ? LOCK IN SHARE MODE", articleID).
+		Scan(&title, &tags, &body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // Deleted while it was being embedded.
+	}
+	if err != nil {
+		return err
+	}
+	edited := BuildEmbeddingSource(articleID, title.String, tags.String, body.String).Hash != hash
+
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO article_embeddings (article_id, embedding, source_hash, model, updated_at)
-		VALUES (?, VEC_FromText(?), ?, ?, UTC_TIMESTAMP())
+		SELECT id, VEC_FromText(?), ?, ?,
+			IF(? AND mod_date IS NOT NULL, LEAST(mod_date, UTC_TIMESTAMP()), UTC_TIMESTAMP())
+		FROM articles WHERE id = ?
 		ON DUPLICATE KEY UPDATE
 			embedding = VALUES(embedding),
 			source_hash = VALUES(source_hash),
 			model = VALUES(model),
-			updated_at = UTC_TIMESTAMP()
-	`, articleID, FormatVector(vector), hash, model)
-	return err
+			updated_at = VALUES(updated_at)
+	`, FormatVector(vector), hash, model, edited, articleID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteOrphanedEmbeddings drops vectors for articles that no longer exist or

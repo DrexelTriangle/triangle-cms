@@ -252,6 +252,54 @@ func TestReconciler_ReembedsEditedArticlesOnly(t *testing.T) {
 	}
 }
 
+// Embedding a batch takes seconds, and editors keep saving meanwhile. The
+// vector saved at the end is for the text read at the start, so an edit in
+// between must leave the article in line to be embedded again.
+func TestReconciler_CatchesAnEditSavedWhileEmbedding(t *testing.T) {
+	conn := reconcilerTestDB(t)
+	ctx := context.Background()
+	var embedded atomic.Int64
+	sidecar := fakeSidecar(t, "test-model", db.EmbeddingDimensions, &embedded)
+	id := seedArticle(t, conn, "story", "Headline", "<p>First</p>", "2026-01-01 12:00:00")
+
+	// One edit lands during the first embedding of the article, the next during
+	// a re-embedding. Each is two seconds old by the time the sidecar answers.
+	edits := []string{"<p>Second</p>", "<p>Third</p>"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/embed" && len(edits) > 0 {
+			if _, err := conn.ExecContext(ctx,
+				"UPDATE articles SET `text` = ?, mod_date = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 SECOND) WHERE id = ?", edits[0], id); err != nil {
+				t.Errorf("edit article: %v", err)
+			}
+			edits = edits[1:]
+		}
+		sidecar.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	reconciler := NewReconciler(conn, New(server.URL, 5*time.Second))
+	for range 5 {
+		worked, err := reconciler.pass(ctx)
+		if err != nil {
+			t.Fatalf("pass: %v", err)
+		}
+		if !worked {
+			break
+		}
+	}
+
+	var storedHash string
+	if err := conn.QueryRowContext(ctx, "SELECT source_hash FROM article_embeddings WHERE article_id = ?", id).Scan(&storedHash); err != nil {
+		t.Fatalf("read hash: %v", err)
+	}
+	if want := db.BuildEmbeddingSource(id, "Headline", "", "<p>Third</p>").Hash; storedHash != want {
+		t.Error("the reconciler went idle with a vector for text that has since been edited")
+	}
+	if got := embedded.Load(); got != 3 {
+		t.Errorf("embedded %d texts, want 3: one per version and then idle", got)
+	}
+}
+
 // An article created after the initial backfill has no vector at all, so it is
 // caught by the missing-row path rather than the staleness one, even though
 // POST leaves mod_date NULL.
