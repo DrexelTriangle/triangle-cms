@@ -138,7 +138,7 @@ func PostSlackClassifiedAction(conn *sql.DB) http.Handler {
 		// Clicking a button on a stale message must not silently reverse a
 		// decision someone already made in the CMS.
 		if classified.Status != models.ClassifiedStatusPending {
-			slackReply(w, ":information_source: Already "+classified.Status+" by "+decidedByLabel(classified)+".")
+			slackReply(w, ":information_source: Already "+classified.Status+" by "+slack.Escape(decidedByLabel(classified))+".")
 			return
 		}
 
@@ -160,7 +160,7 @@ func PostSlackClassifiedAction(conn *sql.DB) http.Handler {
 		if status == models.ClassifiedStatusRejected {
 			emoji = ":x:"
 		}
-		slackReply(w, emoji+" *"+status+"* by @"+decidedBy+"\n>"+strings.ReplaceAll(classified.Message, "\n", "\n>"))
+		slackReply(w, emoji+" *"+status+"* by @"+slack.Escape(decidedBy)+"\n>"+strings.ReplaceAll(slack.Escape(classified.Message), "\n", "\n>"))
 	})
 }
 

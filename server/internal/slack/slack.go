@@ -124,14 +124,14 @@ func (c *Client) buildMessage(classified Classified) map[string]any {
 	id := strconv.FormatInt(classified.ID, 10)
 
 	fields := []map[string]any{
-		{"type": "mrkdwn", "text": "*From*\n" + plain(classified.Name)},
-		{"type": "mrkdwn", "text": "*Email*\n" + plain(classified.Email)},
+		{"type": "mrkdwn", "text": "*From*\n" + Escape(classified.Name)},
+		{"type": "mrkdwn", "text": "*Email*\n" + Escape(classified.Email)},
 	}
 	if label := strings.TrimSpace(classified.Label); label != "" {
-		fields = append(fields, map[string]any{"type": "mrkdwn", "text": "*Category*\n" + plain(label)})
+		fields = append(fields, map[string]any{"type": "mrkdwn", "text": "*Category*\n" + Escape(label)})
 	}
 	if endDate := strings.TrimSpace(classified.EndDate); endDate != "" {
-		fields = append(fields, map[string]any{"type": "mrkdwn", "text": "*Runs until*\n" + plain(endDate)})
+		fields = append(fields, map[string]any{"type": "mrkdwn", "text": "*Runs until*\n" + Escape(endDate)})
 	}
 
 	blocks := []map[string]any{
@@ -179,7 +179,7 @@ func (c *Client) buildMessage(classified Classified) map[string]any {
 
 	return map[string]any{
 		// Fallback text for notifications and clients that do not render blocks.
-		"text":   "New classified #" + id + " from " + plain(classified.Name),
+		"text":   "New classified #" + id + " from " + Escape(classified.Name),
 		"blocks": blocks,
 	}
 }
@@ -191,17 +191,17 @@ func quote(message string) string {
 	if text == "" {
 		text = "_(no message)_"
 	}
-	text = plain(text)
+	text = Escape(text)
 	if len(text) > maxSectionTextBytes {
 		text = text[:maxSectionTextBytes] + "…"
 	}
 	return ">" + strings.ReplaceAll(text, "\n", "\n>")
 }
 
-// plain escapes the three characters Slack treats as markup control characters.
-// Everything here is reader-supplied.
 var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-func plain(value string) string {
+// Escape escapes the three characters Slack treats as markup control characters.
+// Reader-supplied text goes through it before it is put in a message.
+func Escape(value string) string {
 	return slackEscaper.Replace(strings.TrimSpace(value))
 }
