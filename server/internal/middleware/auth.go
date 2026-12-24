@@ -24,6 +24,14 @@ func UserFromContext(ctx context.Context) (*models.User, bool) {
 	return u, ok
 }
 
+// IsEditor reports whether the caller is signed in as an editor or an admin.
+// OptionalAuth handlers use it for fields that need the role, not just a
+// session.
+func IsEditor(ctx context.Context) bool {
+	user, ok := UserFromContext(ctx)
+	return ok && user != nil && (user.Role == models.RoleAdmin || user.Role == models.RoleEditor)
+}
+
 // ContextWithUser attaches an identified user to ctx. The context key is
 // unexported, so this is also how tests stand up an authenticated request
 // without a live OIDC flow.
@@ -155,8 +163,7 @@ func RequireAdmin(next http.Handler) http.Handler {
 // day to day. Same predicate as requireArticleWriteRole, at the route layer.
 func RequireEditor(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, ok := UserFromContext(r.Context())
-		if !ok || (user.Role != models.RoleAdmin && user.Role != models.RoleEditor) {
+		if !IsEditor(r.Context()) {
 			jsonError(w, http.StatusForbidden, "forbidden")
 			return
 		}

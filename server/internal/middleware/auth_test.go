@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -55,5 +56,27 @@ func TestRequireAdminStillExcludesEditors(t *testing.T) {
 	RequireAdmin(okHandler()).ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("editor against RequireAdmin = %d, want 403", rec.Code)
+	}
+}
+
+func TestIsEditor(t *testing.T) {
+	tests := []struct {
+		name string
+		ctx  context.Context
+		want bool
+	}{
+		{"anonymous", context.Background(), false},
+		{"nil user", ContextWithUser(context.Background(), nil), false},
+		{"no role", ContextWithUser(context.Background(), &models.User{}), false},
+		{"other role", ContextWithUser(context.Background(), &models.User{Role: "viewer"}), false},
+		{"editor", ContextWithUser(context.Background(), &models.User{Role: models.RoleEditor}), true},
+		{"admin", ContextWithUser(context.Background(), &models.User{Role: models.RoleAdmin}), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsEditor(tt.ctx); got != tt.want {
+				t.Fatalf("IsEditor = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

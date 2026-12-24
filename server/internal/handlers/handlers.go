@@ -299,13 +299,24 @@ const uncacheableCacheControl = "private, no-store"
 // standards-compliant caches and Scalene's fetch cache; a CDN rule that caches
 // this API must bypass on cookie rather than rely on it.
 func setPublicReadCache(w http.ResponseWriter, r *http.Request) {
+	if !setSignedInNoStore(w, r) {
+		w.Header().Set("Cache-Control", publicReadCacheControl)
+	}
+}
+
+// setSignedInNoStore is the signed-in half of setPublicReadCache: it adds the
+// Vary, marks a signed-in caller's copy uncacheable, and reports whether it
+// did. On its own it suits an OptionalAuth read that has no public lifetime,
+// such as the author reads: the dashboard fills the author form from them, so
+// an anonymous copy must not be served to an editor either.
+func setSignedInNoStore(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Add("Vary", "Cookie")
 	w.Header().Add("Vary", "Authorization")
-	if _, isEditor := middleware.UserFromContext(r.Context()); isEditor {
+	if _, signedIn := middleware.UserFromContext(r.Context()); signedIn {
 		w.Header().Set("Cache-Control", uncacheableCacheControl)
-		return
+		return true
 	}
-	w.Header().Set("Cache-Control", publicReadCacheControl)
+	return false
 }
 
 // setAlwaysPublicCache is setPublicReadCache for the reads that have no
@@ -765,6 +776,16 @@ func authorArchiveCondition(q url.Values, isEditor bool) string {
 	return "a.`archived_at` IS NULL"
 }
 
+// authorSearchCondition matches authors by name or slug, and by email as well
+// for callers who are shown the email field.
+func authorSearchCondition(search string, withEmail bool) (string, []any) {
+	like := "%" + search + "%"
+	if withEmail {
+		return "(a.`display_name` LIKE ? OR a.`login` LIKE ? OR a.`email` LIKE ?)", []any{like, like, like}
+	}
+	return "(a.`display_name` LIKE ? OR a.`login` LIKE ?)", []any{like, like}
+}
+
 func authorIDsFromOverviews(authors []models.AuthorOverview) []int64 {
 	ids := make([]int64, 0, len(authors))
 	for _, author := range authors {
@@ -798,12 +819,13 @@ func parseAuthorIDs(raw any) ([]int64, error) {
 }
 
 // @Summary List authors
+// @Description The email field is returned to signed-in editors only.
 // @Tags authors
 // @Produce json
 // @Param limit query int false "Max results" default(20)
 // @Param offset query int false "Offset"
 // @Param article_id query int false "Filter by article ID"
-// @Param search query string false "Filter by display name, login, or email (substring match)"
+// @Param search query string false "Filter by display name or login (substring match). Editors also match on email."
 // @Param archived query bool false "When true, return only soft-deleted authors. Ignored for unauthenticated callers."
 // @Param sort_by query string false "Sort field (id sorts by creation order)" Enums(display_name,id)
 // @Param sort_direction query string false "Sort direction" Enums(asc,desc)
@@ -828,6 +850,8 @@ func GetAuthors(conn *sql.DB) http.HandlerFunc {
 			sortBy = ""
 		}
 
+		showEmail := middleware.IsEditor(r.Context())
+
 		var conditions []string
 		var args []any
 
@@ -837,9 +861,9 @@ func GetAuthors(conn *sql.DB) http.HandlerFunc {
 		}
 
 		if search := strings.TrimSpace(q.Get("search")); search != "" {
-			like := "%" + search + "%"
-			conditions = append(conditions, "(a.`display_name` LIKE ? OR a.`login` LIKE ? OR a.`email` LIKE ?)")
-			args = append(args, like, like, like)
+			condition, searchArgs := authorSearchCondition(search, showEmail)
+			conditions = append(conditions, condition)
+			args = append(args, searchArgs...)
 		}
 
 		_, isEditor := middleware.UserFromContext(r.Context())
@@ -879,6 +903,9 @@ func GetAuthors(conn *sql.DB) http.HandlerFunc {
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
+			if !showEmail {
+				a.Email = ""
+			}
 			authors = append(authors, a)
 		}
 		if err := rows.Err(); err != nil {
@@ -886,6 +913,7 @@ func GetAuthors(conn *sql.DB) http.HandlerFunc {
 			return
 		}
 		hasMore := offset+len(authors) < totalCount
+		setSignedInNoStore(w, r)
 		writeJSON(w, http.StatusOK, models.AuthorsResponse{
 			Authors:    authors,
 			Pagination: paginationResponse(page, limit, offset, hasMore, totalCount),
@@ -932,6 +960,7 @@ func PostAuthors(conn *sql.DB) http.HandlerFunc {
 }
 
 // @Summary Get an author by slug
+// @Description The email field is returned to signed-in editors only.
 // @Tags authors
 // @Produce json
 // @Param slug path string true "Author slug"
@@ -962,6 +991,10 @@ func GetAuthor(conn *sql.DB) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		if !middleware.IsEditor(r.Context()) {
+			a.Email = ""
+		}
+		setSignedInNoStore(w, r)
 		writeJSON(w, http.StatusOK, a)
 	}
 }
