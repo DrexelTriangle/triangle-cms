@@ -1995,7 +1995,7 @@ func GetArticle(conn *sql.DB) http.HandlerFunc {
 		}
 		a = articles[0]
 
-		relatedArticles, err := db.GetRelatedArticlesBySlug(r.Context(), conn, a.Slug, 3)
+		relatedArticles, err := db.GetRelatedArticles(r.Context(), conn, a.ID, 3)
 		if err != nil {
 			if !db.IsVectorSearchUnavailableError(err) {
 				writeError(w, http.StatusInternalServerError, err.Error())

@@ -423,7 +423,7 @@ func TestArticleSearchHybrid_Paginates(t *testing.T) {
 	}
 }
 
-// GetRelatedArticlesBySlug also loads authors, which the embeddings fixture
+// GetRelatedArticles also loads authors, which the embeddings fixture
 // does not create.
 func relatedArticlesTestDB(t *testing.T) *sql.DB {
 	t.Helper()
@@ -457,14 +457,16 @@ func TestRelatedArticles_RanksNeighboursNearestFirstAndSkipsTheSource(t *testing
 		"middle":  nearVector(0, 1, 0.5),
 		"far":     testVector(7),
 	}
+	ids := map[string]int64{}
 	for _, slug := range []string{"source", "nearest", "middle", "far"} {
 		id := seedEmbeddingArticle(t, conn, slug, slug, "Body.", "2026-01-01 12:00:00", "2026-01-01 12:00:00")
 		if err := SaveArticleEmbedding(ctx, conn, id, vectors[slug], "hash", "current-model"); err != nil {
 			t.Fatalf("save embedding: %v", err)
 		}
+		ids[slug] = id
 	}
 
-	articles, err := GetRelatedArticlesBySlug(ctx, conn, "source", 2)
+	articles, err := GetRelatedArticles(ctx, conn, ids["source"], 2)
 	if err != nil {
 		t.Fatalf("related articles: %v", err)
 	}
@@ -503,7 +505,7 @@ func TestRelatedArticles_NeverSurfacesNonLiveArticles(t *testing.T) {
 		t.Fatalf("archive: %v", err)
 	}
 
-	articles, err := GetRelatedArticlesBySlug(ctx, conn, "source", 3)
+	articles, err := GetRelatedArticles(ctx, conn, source, 3)
 	if err != nil {
 		t.Fatalf("related articles: %v", err)
 	}
@@ -512,25 +514,64 @@ func TestRelatedArticles_NeverSurfacesNonLiveArticles(t *testing.T) {
 	}
 }
 
-// An article the reconciler has not embedded yet, or a slug that does not
+// One query ranks the neighbours, one loads them, one loads their authors.
+// Article id 0 exists in the imported corpus, so it must work as a source.
+func TestRelatedArticles_TakesThreeQueriesIncludingForArticleZero(t *testing.T) {
+	conn := relatedArticlesTestDB(t)
+	ctx := context.Background()
+
+	zero := seedEmbeddingArticle(t, conn, "zero", "Zero", "Body.", "2026-01-01 12:00:00", "2026-01-01 12:00:00")
+	if _, err := conn.ExecContext(ctx, "UPDATE articles SET id = 0 WHERE id = ?", zero); err != nil {
+		t.Fatalf("renumber: %v", err)
+	}
+	other := seedEmbeddingArticle(t, conn, "other", "Other", "Body.", "2026-01-01 12:00:00", "2026-01-01 12:00:00")
+	for id, vector := range map[int64][]float32{0: testVector(0), other: nearVector(0, 1, 0.1)} {
+		if err := SaveArticleEmbedding(ctx, conn, id, vector, "hash", "current-model"); err != nil {
+			t.Fatalf("save embedding: %v", err)
+		}
+	}
+
+	// The fixture has a single connection, so the session counter sees every query.
+	selects := func() int {
+		var name string
+		var count int
+		if err := conn.QueryRowContext(ctx, "SHOW SESSION STATUS LIKE 'Com_select'").Scan(&name, &count); err != nil {
+			t.Fatalf("read query counter: %v", err)
+		}
+		return count
+	}
+	before := selects()
+	articles, err := GetRelatedArticles(ctx, conn, 0, 3)
+	if err != nil {
+		t.Fatalf("related articles: %v", err)
+	}
+	if len(articles) != 1 || articles[0].Slug != "other" {
+		t.Errorf("related articles were %v, want only the other article", articles)
+	}
+	if got := selects() - before; got != 3 {
+		t.Errorf("related articles took %d queries, want 3", got)
+	}
+}
+
+// An article the reconciler has not embedded yet, or an id that does not
 // exist, has no neighbours rather than an error.
 func TestRelatedArticles_EmptyWithoutASourceVector(t *testing.T) {
 	conn := relatedArticlesTestDB(t)
 	ctx := context.Background()
 
-	seedEmbeddingArticle(t, conn, "unembedded", "Unembedded", "Body.", "2026-01-01 12:00:00", "2026-01-01 12:00:00")
+	unembedded := seedEmbeddingArticle(t, conn, "unembedded", "Unembedded", "Body.", "2026-01-01 12:00:00", "2026-01-01 12:00:00")
 	other := seedEmbeddingArticle(t, conn, "other", "Other", "Body.", "2026-01-01 12:00:00", "2026-01-01 12:00:00")
 	if err := SaveArticleEmbedding(ctx, conn, other, testVector(0), "hash", "current-model"); err != nil {
 		t.Fatalf("save embedding: %v", err)
 	}
 
-	for _, slug := range []string{"unembedded", "missing"} {
-		articles, err := GetRelatedArticlesBySlug(ctx, conn, slug, 3)
+	for name, id := range map[string]int64{"unembedded": unembedded, "missing": other + 1000} {
+		articles, err := GetRelatedArticles(ctx, conn, id, 3)
 		if err != nil {
-			t.Fatalf("related articles for %s: %v", slug, err)
+			t.Fatalf("related articles for %s: %v", name, err)
 		}
 		if articles == nil || len(articles) != 0 {
-			t.Errorf("related articles for %s were %v, want an empty list", slug, articles)
+			t.Errorf("related articles for %s were %v, want an empty list", name, articles)
 		}
 	}
 }

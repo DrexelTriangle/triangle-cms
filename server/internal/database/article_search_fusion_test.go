@@ -147,7 +147,7 @@ func TestBuildRelatedNeighbourQueryKeepsTheScanIndexEligible(t *testing.T) {
 	if !strings.Contains(query, "a.`id` <> ?") {
 		t.Errorf("the source article is not excluded from its own related list:\n%s", query)
 	}
-	if got := strings.Count(query, "?"); got != 2 {
-		t.Errorf("query takes %d placeholders, want 2 (source vector, source exclusion):\n%s", got, query)
+	if got := strings.Count(query, "?"); got != 3 {
+		t.Errorf("query takes %d placeholders, want 3 (source vector, its existence, source exclusion):\n%s", got, query)
 	}
 }

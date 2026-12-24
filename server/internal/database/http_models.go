@@ -484,33 +484,16 @@ func PopulateArticleAuthors(ctx context.Context, conn *sql.DB, articles []models
 	return nil
 }
 
-// GetRelatedArticlesBySlug returns the k nearest neighbor articles for a given slug.
+// GetRelatedArticles returns the k nearest neighbor articles of an article, or
+// none when it has no stored vector.
 //
 // This expects an `article_embeddings` table with:
 // - article_id BIGINT (FK to articles.id)
 // - embedding VECTOR(...)
 // and an HNSW index on `embedding`.
-func GetRelatedArticlesBySlug(ctx context.Context, conn *sql.DB, slug string, k int) ([]models.Article, error) {
-	trimmedSlug := strings.TrimSpace(slug)
-	if trimmedSlug == "" {
-		return nil, fmt.Errorf("slug is required")
-	}
+func GetRelatedArticles(ctx context.Context, conn *sql.DB, articleID int64, k int) ([]models.Article, error) {
 	if k <= 0 {
 		return nil, fmt.Errorf("k must be greater than 0")
-	}
-
-	// An article with no stored vector has no neighbours to show.
-	var sourceID int64
-	err := conn.QueryRowContext(ctx,
-		"SELECT src.id FROM articles AS src "+
-			"JOIN article_embeddings AS v ON v.article_id = src.id "+
-			"WHERE src.slug = ? LIMIT 1",
-		trimmedSlug).Scan(&sourceID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return []models.Article{}, nil
-	}
-	if err != nil {
-		return nil, err
 	}
 
 	// "Related reading" is surfaced on the public article page, so a candidate
@@ -521,7 +504,7 @@ func GetRelatedArticlesBySlug(ctx context.Context, conn *sql.DB, slug string, k 
 	// This runs on every article view, so it goes through the same
 	// index-eligible query as vector search. The single-statement join it
 	// replaced ranked every stored vector per view.
-	rows, err := conn.QueryContext(ctx, buildRelatedNeighbourQuery(k), sourceID, sourceID)
+	rows, err := conn.QueryContext(ctx, buildRelatedNeighbourQuery(k), articleID, articleID, articleID)
 	if err != nil {
 		return nil, err
 	}
