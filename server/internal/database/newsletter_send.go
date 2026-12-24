@@ -222,6 +222,7 @@ const (
 // ClaimedDelivery is one copy to send.
 type ClaimedDelivery struct {
 	ID              int64
+	NewsletterID    int64
 	Token           string
 	Email           string
 	Name            string
@@ -258,7 +259,7 @@ func ClaimNewsletterDelivery(ctx context.Context, conn *sql.DB, issueID int64, o
 		return ClaimedDelivery{}, LeaseLost, err
 	}
 
-	var d ClaimedDelivery
+	d := ClaimedDelivery{NewsletterID: issueID}
 	err = tx.QueryRowContext(ctx, `
 		SELECT d.id, d.token, d.attempts, s.email, s.name, s.token
 		FROM newsletter_deliveries d
@@ -329,7 +330,7 @@ const (
 	// address, say). It is not retried.
 	DeliveryRejected
 	// DeliveryDeferred: a transient failure. The delivery goes back to
-	// pending until it runs out of attempts.
+	// pending until it runs out of attempts or the issue is finished.
 	DeliveryDeferred
 )
 
@@ -341,23 +342,44 @@ func FinishNewsletterDelivery(ctx context.Context, conn *sql.DB, d ClaimedDelive
 	if runes := []rune(errMsg); len(runes) > 255 {
 		errMsg = string(runes[:255])
 	}
-	var err error
-	switch {
-	case result == DeliverySent:
+	if result == DeliverySent {
 		// The version is written with the sent status, which is final, so
 		// it marks a copy this code sent. A copy the other slot sent while
 		// still running older code keeps 0 and makes the issue partial.
-		_, err = conn.ExecContext(ctx, `
+		_, err := conn.ExecContext(ctx, `
 			UPDATE newsletter_deliveries SET status = ?, sent_at = UTC_TIMESTAMP(), error = NULL, tracking_version = ? WHERE id = ?
 		`, DeliveryStatusSent, NewsletterTrackingVersion, d.ID)
-	case result == DeliveryDeferred && d.Attempts < MaxDeliveryAttempts:
-		_, err = conn.ExecContext(ctx, `
-			UPDATE newsletter_deliveries SET status = ?, error = ? WHERE id = ?
-		`, DeliveryStatusPending, errMsg, d.ID)
-	default:
-		_, err = conn.ExecContext(ctx, `
-			UPDATE newsletter_deliveries SET status = ?, error = ? WHERE id = ?
-		`, DeliveryStatusFailed, errMsg, d.ID)
+		return err
 	}
-	return err
+
+	// A sender that stalled past its lease gets here after another has taken
+	// the issue over, and perhaps finished it. Nothing sends from a finished
+	// issue, so a copy put back to pending there would wait for ever. The lock
+	// on the issue, which ClaimNewsletterDelivery takes first too, keeps it from
+	// finishing in between.
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var issueStatus string
+	err = tx.QueryRowContext(ctx, "SELECT status FROM newsletters WHERE id = ? FOR UPDATE", d.NewsletterID).Scan(&issueStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // The issue was deleted, and its deliveries with it.
+	}
+	if err != nil {
+		return err
+	}
+	status := DeliveryStatusFailed
+	if result == DeliveryDeferred && d.Attempts < MaxDeliveryAttempts && issueStatus == models.NewsletterStatusSending {
+		status = DeliveryStatusPending
+	}
+	// attempts goes up with every claim, so it names the claim this failure
+	// belongs to: a newer one is left alone.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE newsletter_deliveries SET status = ?, error = ? WHERE id = ? AND attempts = ?
+	`, status, errMsg, d.ID, d.Attempts); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
