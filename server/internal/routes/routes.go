@@ -31,12 +31,11 @@ func Register(mux *http.ServeMux, conn *sql.DB, verifier *oidc.IDTokenVerifier, 
 	// Auth (BFF)
 	mux.HandleFunc("GET /v1/auth/login", handlers.AuthLogin(oidcCfg))
 	mux.HandleFunc("GET /v1/auth/callback", handlers.AuthCallback(oidcCfg, verifier, conn))
-	mux.HandleFunc("POST /v1/auth/logout", handlers.AuthLogout(conn))
+	mux.HandleFunc("POST /v1/auth/logout", handlers.AuthLogout(oidcCfg, conn))
 
-	authMW := func(h http.Handler) http.Handler { return h }
-	if verifier != nil {
-		authMW = middleware.RequireAuth(verifier, conn, oidcCfg)
-	}
+	// Applied even with no verifier (OIDC not configured): nobody can sign in
+	// then, and these routes answer 401.
+	authMW := middleware.RequireAuth(verifier, conn, oidcCfg)
 	adminOnly := middleware.RequireAdmin
 	// Sections are editorial configuration, not account administration, so
 	// editors manage them. Deletion is still limited to items nothing uses --

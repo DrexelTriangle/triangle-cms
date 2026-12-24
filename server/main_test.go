@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"syscall"
@@ -50,6 +51,35 @@ func (f *fakeServer) Close() error {
 		return f.closeFn()
 	}
 	return nil
+}
+
+// The server main builds includes the origin check.
+func TestNewDefaultServer_RefusesCrossOriginWrites(t *testing.T) {
+	t.Setenv("FRONTEND_ORIGIN", "https://dashboard.example.org")
+	reached := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/articles", func(http.ResponseWriter, *http.Request) { reached = true })
+	srv := newDefaultServer(nil, mux, slog.Default()).(*stdHTTPServer)
+
+	tests := []struct {
+		site, origin string
+		want         int
+	}{
+		{"same-origin", "https://cms.example.org", http.StatusOK},
+		{"same-site", "https://dashboard.example.org", http.StatusOK},
+		{"same-site", "https://www.example.org", http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		reached = false
+		req := httptest.NewRequest(http.MethodPost, "https://cms.example.org/v1/articles", nil)
+		req.Header.Set("Sec-Fetch-Site", tt.site)
+		req.Header.Set("Origin", tt.origin)
+		rec := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rec, req)
+		if rec.Code != tt.want || reached != (tt.want == http.StatusOK) {
+			t.Errorf("%s from %s: status %d, handler reached %v; want %d", tt.site, tt.origin, rec.Code, reached, tt.want)
+		}
+	}
 }
 
 func TestRun_TLSLoadFailure(t *testing.T) {

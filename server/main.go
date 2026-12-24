@@ -75,6 +75,8 @@ const (
 	// Where WordPress's issues sent replies to the question of the day.
 	defaultNewsletterReply = "newsletter@thetriangle.org"
 	defaultShutdownTimeout = 10 * time.Second
+	// The Vite dev server's address (frontend/vite.config.ts).
+	defaultFrontendOrigin = "http://localhost:5173"
 )
 
 type httpsServer interface {
@@ -355,7 +357,7 @@ func main() {
 			ClientID:          clientID,
 			SkipClientIDCheck: clientID == "",
 		})
-		frontendURL := getenvOrDefault("FRONTEND_ORIGIN", "http://localhost:5173")
+		frontendURL := getenvOrDefault("FRONTEND_ORIGIN", defaultFrontendOrigin)
 		redirectURL := getenvOrDefault("OIDC_REDIRECT_URI", frontendURL+"/auth/callback")
 		oidcCfg = auth.OIDCConfig{
 			ClientID:     clientID,
@@ -368,7 +370,7 @@ func main() {
 		slog.Info("OIDC authentication enabled", "issuer", issuerURL)
 	} else {
 		slog.Warn("AUTH DISABLED: OIDC_ISSUER_URL not set")
-		slog.Warn("AUTH DISABLED: protected routes are NOT registered; only public read routes are available")
+		slog.Warn("AUTH DISABLED: nobody can sign in; only the public routes are available")
 	}
 
 	spamChecker, err := akismetCheckerFromEnv()
@@ -454,8 +456,10 @@ func newDefaultServer(cert *tls.Certificate, mux *http.ServeMux, logger *slog.Lo
 			// Recovery and therefore records the 500 a panic turns into rather
 			// than losing the request entirely. Compression sits just inside
 			// Logging and just outside Recovery; see middleware.Compression
-			// for why that position is the only correct one.
-			Handler:   middleware.Chain(mux, middleware.Metrics, middleware.Logging, middleware.Compression, middleware.Recovery),
+			// for why that position is the only correct one. The origin check
+			// is innermost, so a refusal is logged and counted like any other.
+			Handler: middleware.Chain(mux, middleware.Metrics, middleware.Logging, middleware.Compression, middleware.Recovery,
+				middleware.SameOriginWrites(getenvOrDefault("FRONTEND_ORIGIN", defaultFrontendOrigin))),
 			TLSConfig: tlsConfig,
 			ErrorLog:  slog.NewLogLogger(logger.Handler(), slog.LevelError),
 		},

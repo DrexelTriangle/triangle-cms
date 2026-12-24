@@ -161,6 +161,43 @@ func TestRegister_PublicRoute(t *testing.T) {
 	}
 }
 
+// Without OIDC configured nobody can sign in, so the routes that need a session
+// refuse everyone. A nil conn is safe because no handler is reached.
+func TestRegister_SignedInRoutesRefuseWithoutVerifier(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, nil, nil, auth.OIDCConfig{}, nil, nil, nil, nil, "", nil)
+
+	for _, route := range []string{
+		"GET /v1/classifieds/manage", "PATCH /v1/classifieds/1", "DELETE /v1/classifieds/1",
+		"GET /v1/comments", "PATCH /v1/comments/1", "DELETE /v1/comments/1",
+		"GET /v1/media", "GET /v1/media/gallery", "GET /v1/media/1", "POST /v1/media", "POST /v1/media/fetch",
+		"PATCH /v1/media/1", "DELETE /v1/media/1", "POST /v1/embeds/instagram",
+		"GET /v1/seo/audit", "GET /v1/activity", "GET /v1/users/me", "GET /v1/users", "PATCH /v1/users/1",
+		"GET /v1/quizzes", "GET /v1/quizzes/1", "GET /v1/quizzes/1/references", "POST /v1/quizzes",
+		"PATCH /v1/quizzes/1", "DELETE /v1/quizzes/1", "GET /v1/tags",
+		"PATCH /v1/poll/title", "POST /v1/poll/options", "PATCH /v1/poll/options", "DELETE /v1/poll/options",
+		"GET /v1/polls/manage", "POST /v1/polls", "PATCH /v1/polls/1", "DELETE /v1/polls/1",
+		"POST /v1/polls/1/options", "PATCH /v1/polls/1/options/1", "DELETE /v1/polls/1/options/1",
+		"PUT /v1/wordangle/days/2026-01-01", "GET /v1/wordangle/manage", "POST /v1/wordangle/generate",
+		"GET /v1/wordangle/check", "GET /v1/newsletters", "POST /v1/newsletters",
+		"PATCH /v1/settings/site", "POST /v1/settings/cache/purge", "POST /v1/taxonomy",
+	} {
+		t.Run(route, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("the handler ran: %v", r)
+				}
+			}()
+			method, path, _ := strings.Cut(route, " ")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader("{}")))
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401, got %d", rec.Code)
+			}
+		})
+	}
+}
+
 // TestRegister_MediaEndpointsGated proves the media library routes are wired and
 // sit behind authentication. A request with no session cookie and no bearer
 // token makes RequireAuth answer 401 before the handler (and therefore the DB)
