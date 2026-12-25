@@ -2,25 +2,12 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react"
 import { AlertTriangle, ExternalLink } from "lucide-react"
 import { formatRate, sentCampaigns } from "../../lib/newsletter/stats"
 import type { Newsletter, NewsletterApi, NewsletterCampaignStats, NewsletterCampaignSummary } from "../../lib/newsletter/types"
+import { formatDate, formatDateTime } from "../../lib/dates"
 
 // The Stats tab: one sent campaign's numbers, as the WordPress plugin's
 // reports gave them, plus a comparison with the campaigns before it.
 // Anything the backend doesn't know (campaigns sent before detailed tracking)
 // arrives as null and is shown as unavailable, never as 0.
-
-const formatDate = (value: string | null) =>
-  value ? new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "—"
-
-const formatDateTime = (value: string | null) =>
-  value
-    ? new Date(value).toLocaleString("en-US", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      })
-    : "—"
 
 const count = (n: number) => n.toLocaleString()
 

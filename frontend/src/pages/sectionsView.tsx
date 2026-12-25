@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { AlertTriangle, Columns3, Eye, EyeOff, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react"
 import { useApiFetch } from "../hooks/useApiFetch"
+import { readErrorMessage } from "../lib/http"
+import { slugify } from "../lib/text"
 
 type TaxonomyKind = "section" | "subsection"
 
@@ -69,21 +71,8 @@ const visibilityHint =
 const emptyCountHint =
   "No articles match this item. If it should have articles, add the exact category name they are filed under under Category Names."
 
-const slugify = (value: string) =>
-  value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-
-async function readErrorMessage(response: Response) {
-  try {
-    const body = await response.json() as { error?: string }
-    return body.error?.trim() || `Could not complete request (${response.status})`
-  } catch {
-    return `Could not complete request (${response.status})`
-  }
-}
+const requestError = (response: Response) =>
+  readErrorMessage(response, `Could not complete request (${response.status})`)
 
 function typeLabel(item: TaxonomyItem) {
   return item.type === "section" ? "Section" : "Subsection"
@@ -109,7 +98,7 @@ export default function SectionsView() {
     try {
       const response = await apiFetch("/v1/taxonomy")
       if (!response.ok) {
-        throw new Error(await readErrorMessage(response))
+        throw new Error(await requestError(response))
       }
       const body = await response.json() as TaxonomyItem[]
       setItems(
@@ -386,7 +375,7 @@ export default function SectionsView() {
         })
 
       if (!response.ok) {
-        throw new Error(await readErrorMessage(response))
+        throw new Error(await requestError(response))
       }
       setEditor(null)
       setForm(emptyForm)
@@ -423,7 +412,7 @@ export default function SectionsView() {
         }),
       })
       if (!response.ok) {
-        throw new Error(await readErrorMessage(response))
+        throw new Error(await requestError(response))
       }
       setItems((current) => current.map((row) => (
         row.id === item.id ? { ...row, is_visible: nextVisible } : row
@@ -444,7 +433,7 @@ export default function SectionsView() {
         method: "DELETE",
       })
       if (!response.ok) {
-        throw new Error(await readErrorMessage(response))
+        throw new Error(await requestError(response))
       }
       setDeleteTarget(null)
       await loadSections()

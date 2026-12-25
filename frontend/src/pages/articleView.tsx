@@ -6,6 +6,7 @@ import { useApiFetch } from "../hooks/useApiFetch"
 import { copyText } from "../lib/clipboard"
 import { articleStatusChipClass } from "../lib/articleStatus"
 import { srcSetFor, type ImageVariant } from "../lib/imageVariants"
+import { formatDate, isFutureDate } from "../lib/dates"
 
 type ArticleStatus = "Published" | "Scheduled" | "Draft" | "Archived"
 
@@ -67,29 +68,11 @@ const PAGE_SIZE_OPTIONS = [25, 50, 100, 200]
 const DEFAULT_PAGE_SIZE = 25
 const AUTHORS_PAGE_SIZE = 200
 
-const isFutureDate = (value?: string) => {
-  if (!value) return false
-  const timestamp = new Date(value).getTime()
-  return !Number.isNaN(timestamp) && timestamp > Date.now()
-}
-
 const mapApiStatus = (status: string, activeTab: "all" | "trash", publishedDate?: string): ArticleStatus => {
   if (activeTab === "trash") return "Archived"
   if (status.toLowerCase() === "scheduled") return "Scheduled"
   if (status.toLowerCase() !== "published") return "Draft"
   return isFutureDate(publishedDate) ? "Scheduled" : "Published"
-}
-
-const formatArticleDate = (publishedDate?: string) => {
-  if (!publishedDate) return "-"
-  const parsed = new Date(publishedDate)
-  if (Number.isNaN(parsed.getTime())) return "-"
-
-  return parsed.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  })
 }
 
 type ArticleViewProps = {
@@ -492,7 +475,7 @@ function ArticleView({ pageTitle = "Articles", fixedType, excludeType }: Article
             .join(", "),
           status: mapApiStatus(item.status, activeTab, item.published_date),
           // Drafts have no published_date, so fall back to when the row was created.
-          date: formatArticleDate(item.published_date ?? item.creation_date),
+          date: formatDate(item.published_date ?? item.creation_date),
           slug: item.slug,
           featuredImage: item.featured_image,
           featuredImageVariants: item.featured_image_variants,

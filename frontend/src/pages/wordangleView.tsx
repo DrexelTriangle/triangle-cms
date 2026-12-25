@@ -1,6 +1,7 @@
 import { Check, Pencil, RefreshCw, Search, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useApiFetch } from "../hooks/useApiFetch"
+import { readErrorMessage } from "../lib/http"
 
 type WordangleWord = {
   date?: string
@@ -53,15 +54,6 @@ function formatDay(date: string) {
 // Matches the server's wordangle.PuzzleNumber: #0 is 2026-10-09, launch day.
 function puzzleNumber(date: string) {
   return Math.round((Date.parse(`${date}T00:00:00Z`) - Date.UTC(2026, 9, 9)) / 86400000)
-}
-
-async function readErrorMessage(res: Response, fallback: string) {
-  try {
-    const body = await res.json() as { error?: string }
-    return body.error?.trim() || fallback
-  } catch {
-    return fallback
-  }
 }
 
 function describeCheck(result: CheckResponse) {

@@ -13,9 +13,10 @@ import {
 } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useApiFetch } from "../hooks/useApiFetch"
-import { defaultVisibleFrom, isoToLocalInput, localInputToISO } from "../lib/footerSchedule"
 import SettingsSection from "./SettingsSection"
 import { DateTimeField } from "./ui/datetime-field"
+import { defaultVisibleFrom, isoToLocalInput, localInputToISO } from "../lib/dates"
+import { readErrorMessage } from "../lib/http"
 
 type FooterEntryKind = "link" | "heading" | "spacer"
 
@@ -45,15 +46,6 @@ const kindOptions: { kind: FooterEntryKind; label: string; icon: typeof Type }[]
 const inputClass =
   "w-full px-2.5 py-1.5 rounded-md border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
 const iconButtonClass = "p-1 rounded-md hover:bg-muted disabled:opacity-30 disabled:hover:bg-transparent"
-
-async function readErrorMessage(res: Response, fallback: string) {
-  try {
-    const body = await res.json() as { error?: string }
-    return body.error?.trim() || fallback
-  } catch {
-    return fallback
-  }
-}
 
 function normalizeEntry(raw: unknown): FooterEntry {
   const entry = (raw ?? {}) as Partial<FooterEntry>

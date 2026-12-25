@@ -9,6 +9,7 @@ import type {
   NewsletterStats,
   NewsletterSubscriber,
 } from "./types"
+import { readErrorMessage } from "../http"
 
 // VITE_NEWSLETTER_API=live points the dashboard at /v1/newsletters; without it
 // (local `npm run dev`) it uses the in-browser mock. The frontend Dockerfile
@@ -17,19 +18,10 @@ const useLiveBackend = import.meta.env.VITE_NEWSLETTER_API === "live"
 
 type ApiFetch = ReturnType<typeof useApiFetch>
 
-const readError = async (response: Response, fallback: string) => {
-  try {
-    const body = (await response.json()) as { error?: string; message?: string }
-    return body.error || body.message || `${fallback} (${response.status})`
-  } catch {
-    return `${fallback} (${response.status})`
-  }
-}
-
 function createLiveNewsletterApi(apiFetch: ApiFetch): NewsletterApi {
   const request = async <T>(path: string, init: RequestInit | undefined, fallback: string): Promise<T> => {
     const response = await apiFetch(path, init)
-    if (!response.ok) throw new Error(await readError(response, fallback))
+    if (!response.ok) throw new Error(await readErrorMessage(response, `${fallback} (${response.status})`))
     if (response.status === 204) return undefined as T
     return (await response.json()) as T
   }
